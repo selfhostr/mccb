@@ -264,6 +264,7 @@ export function reset(options = {}) {
 		notifyTests: 0,
 		inbox: options.inbox ?? [],
 		routeCalls: [],
+		accountPuts: [],
 		probeCalls: [],
 		fetchCalls: [],
 		cancelCalls: [],
@@ -302,6 +303,10 @@ export function reset(options = {}) {
 		fillCalls: [],
 		fillBlocks: new Map(),
 		fillItems: new Map(),
+		fillSelections: [],
+		fillExtra: 0,
+		previewFail: [],
+		previewDelay: 300,
 		next2: { plan: 1, compare: 1, batch: 1, token: 1 },
 		// The demo runs jobs slowly enough to watch them.
 		demo: options.demo === true
@@ -399,7 +404,7 @@ function accountView(a) {
 	const job = [...state.jobs.values()].filter((j) => j.account_id === a.id).sort((x, y) => y.id - x.id)[0] ?? null;
 	const { srcSecrets, tgtSecrets, size: _size, sizing: _sizing, ...rest } = a;
 	const source = a.source ?? { kind: 'pst', config: { pst_id: a.pst_id }, has_secret: false };
-	return { ...rest, source: a.source ? { ...a.source, has_secret: !!Object.keys(srcSecrets ?? {}).length || !!a.source.connection } : { ...source, config: { pst_id: a.pst_id } }, target: { ...a.target, has_secret: !!Object.keys(tgtSecrets ?? {}).length }, ...sourceReach(a), source_size: sizeView(a, job), job };
+	return { ...rest, source: a.source ? { ...a.source, has_secret: !!Object.keys(srcSecrets ?? {}).length || !!a.source.connection } : { ...source, config: { pst_id: a.pst_id } }, target: { ...a.target, has_secret: !!Object.keys(tgtSecrets ?? {}).length || !!a.target?.connection }, ...sourceReach(a), source_size: sizeView(a, job), job };
 }
 
 /** Same rules as wiring.source_carries and wiring.source_server: an IMAP source reads the CalDAV/CardDAV of the saved server of its host and port. */
@@ -498,13 +503,56 @@ function fillMissingOf(account) {
 		['Inbox', 'Inbox', 'dave@example.net', 'Re: Delivery schedule for the new site', 1],
 		['Inbox/Projects', 'Inbox/Projects', 'erin@example.org', 'Minutes of the kick-off meeting', 2],
 		['Sent Items', 'Sent Items', `${local}@example.com`, 'Signed contract attached', 3]
-	].map(([folder, target, sender, subject, i]) => ({ kind: 'mail', folder, target, item_key: `m${i}`, date: day - i * 86400 * 3, sender, subject, status: 'missing', error: null }));
-	const contacts = [{ kind: 'contacts', folder: 'Contacts', target: 'Contacts', item_key: 'c1', date: null, sender: null, subject: 'Frank Example', status: 'missing', error: null }];
-	return [...mail, ...contacts];
+	].map(([folder, target, sender, subject, i]) => ({ kind: 'mail', folder, target, item_key: `m${i}`, date: day - i * 86400 * 3, sender, recipients: `${local}@example.com`, subject, size: 24_000 + i * 51_000, attachments: i === 3 ? 1 : 0, status: 'missing', error: null }));
+	// Found only by date, sender and subject: listed apart, not ticked, can be added anyway.
+	const weak = [
+		['Inbox', 'grace@example.com', 'Lunch on Friday', 'present_by_headers', 10],
+		['Sent Items', `${local}@example.com`, 'Re: Invoice 2025-114', 'present_by_content', 11]
+	].map(([folder, sender, subject, status, i]) => ({ kind: 'mail', folder, target: folder, item_key: `w${i}`, date: day - i * 86400, sender, recipients: 'team@example.org', subject, size: 12_000, attachments: null, status, error: null }));
+	// Tests: many more missing mails, to page, sort and search (POST /__mock/fill { extra: n }).
+	const extra = Array.from({ length: state.fillExtra ?? 0 }, (_, i) => ({ kind: 'mail', folder: 'Archive', target: 'Archive', item_key: `x${i}`, date: day - (i + 20) * 86400, sender: `sender${String(i).padStart(3, '0')}@example.net`, recipients: `${local}@example.com`, subject: `Archived note ${String(i).padStart(3, '0')}`, size: 1000 + i, attachments: 0, status: 'missing', error: null }));
+	const contacts = [{ kind: 'contacts', folder: 'Contacts', target: 'Contacts', item_key: 'c1', date: null, sender: null, recipients: null, subject: 'Frank Example', size: 900, attachments: null, status: 'missing', error: null }];
+	return [...mail, ...extra, ...weak, ...contacts].map((item, n) => ({ ...item, id: n + 1, selected: item.status === 'missing' ? 1 : 0, forced: 0 }));
+}
+
+const WEAK_FILL = new Set(['present_by_headers', 'present_by_content']);
+const fillSelection = (items) => {
+	const on = items.filter((i) => i.selected);
+	return { selected: on.length, selected_bytes: on.reduce((n, i) => n + (i.size ?? 0), 0), selected_forced: on.filter((i) => WEAK_FILL.has(i.status)).length };
+};
+
+/** The rows of GET missing and PUT missing/selection: same filters. */
+function fillFilter(items, q) {
+	const kind = q.get('kind');
+	const status = q.get('status');
+	const weak = q.get('weak');
+	const folder = q.get('folder');
+	const text = (q.get('q') ?? '').trim().toLowerCase();
+	const selected = q.get('selected');
+	return items.filter(
+		(i) =>
+			(!kind || i.kind === kind) &&
+			(!status || i.status === status) &&
+			(weak == null || weak === '' || WEAK_FILL.has(i.status) === (weak === 'true')) &&
+			(!folder || i.folder === folder) &&
+			(selected == null || selected === '' || String(i.selected) === (selected === 'true' || selected === '1' ? '1' : '0')) &&
+			(!text || [i.subject, i.sender, i.recipients, i.folder].some((v) => String(v ?? '').toLowerCase().includes(text)))
+	);
+}
+
+function fillSort(list, key, order) {
+	const field = { date: 'date', sender: 'sender', recipients: 'recipients', subject: 'subject', folder: 'folder', size: 'size', attachments: 'attachments', kind: 'kind', status: 'status' }[key];
+	if (!field) return list;
+	const dir = order === 'desc' ? -1 : 1;
+	return [...list].sort((a, b) => {
+		const x = a[field] ?? '';
+		const y = b[field] ?? '';
+		return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * dir || a.id - b.id;
+	});
 }
 
 function fillState(options, dry, items) {
-	const n = (kind) => items.filter((i) => i.kind === kind).length;
+	const n = (kind) => items.filter((i) => i.kind === kind && !WEAK_FILL.has(i.status) && !i.forced).length;
 	const kinds = {
 		mail: { source: 1240, present: 1240 - n('mail'), missing: n('mail'), filtered: 0, unreadable: 0, written: 0, errors: 0, by: { message_id: 1198, headers: 38 } },
 		calendar: { source: 96, present: 96, missing: 0, filtered: 0, unreadable: 0, written: 0, errors: 0, by: { uid: 90, content: 6 } },
@@ -531,12 +579,25 @@ function fillState(options, dry, items) {
 }
 
 /** A fill job: precheck, index, compare (and for an apply, the writes), in a few ticks. */
-function startFill(account, options, dry) {
+function startFill(account, options, dry, file = null, from = null) {
 	const job = startJob(account);
 	job.mode = 'fill';
 	for (const k of Object.keys(job.progress)) job.progress[k] = { done: 0, total: 0, errors: 0 };
-	const items = fillMissingOf(account).map((i) => ({ ...i, target: i.kind === 'mail' && options.into === 'recovered' ? `${options.recovered_folder || 'Recovered items'}/${i.folder}` : i.target }));
+	// An apply from a reviewed dry run: its ticked rows are written, the missing ones left unticked are listed as not selected.
+	const source = from
+		? (state.fillItems.get(from.id) ?? []).filter((i) => i.selected || !WEAK_FILL.has(i.status)).map((i) => ({ ...i, status: i.selected ? 'pending' : 'not_selected', forced: i.selected && WEAK_FILL.has(i.status) ? 1 : 0 }))
+		: fillMissingOf(account);
+	const items = source.map((i) => ({ ...i, target: i.kind === 'mail' && options.into === 'recovered' ? `${options.recovered_folder || 'Recovered items'}/${i.folder}` : i.target }));
 	job.fill = fillState(options, dry, items);
+	if (from) {
+		const picked = items.filter((i) => i.status === 'pending');
+		job.fill.selection = { id: from.id, from_job: from.id, items: picked.length, forced: picked.filter((i) => i.forced).length };
+		for (const k of ['mail', 'calendar', 'contacts']) {
+			job.fill.kinds[k] = { ...job.fill.kinds[k], not_selected: items.filter((i) => i.kind === k && i.status === 'not_selected').length, forced: picked.filter((i) => i.kind === k && i.forced).length };
+		}
+	}
+	// Compared with another file than the mailbox's own source: the job says which one, the apply keeps it.
+	if (file) Object.assign(job.fill, { pst_id: file.id, pst: { id: file.id, filename: file.filename } });
 	for (const k of ['mail', 'calendar', 'contacts']) job.fill.kinds[k] = { ...job.fill.kinds[k] };
 	state.fillItems.set(job.id, items);
 	log(job, 'info', dry ? 'Fill missing, dry run: nothing is written' : 'Fill missing: the missing items are written, nothing is deleted or changed');
@@ -554,8 +615,9 @@ function fillTick(job) {
 		return false;
 	}
 	if (!job.fill.dry_run) {
-		for (const item of state.fillItems.get(job.id) ?? []) item.status = 'written';
-		for (const k of ['mail', 'calendar', 'contacts']) job.fill.kinds[k].written = job.fill.kinds[k].missing;
+		const items = state.fillItems.get(job.id) ?? [];
+		for (const item of items) if (item.status === 'pending' || item.status === 'missing' || WEAK_FILL.has(item.status)) item.status = 'written';
+		for (const k of ['mail', 'calendar', 'contacts']) job.fill.kinds[k].written = items.filter((i) => i.kind === k && i.status === 'written').length;
 	}
 	job.fill.finished_at = Date.now() / 1000;
 	job.current_folder = null;
@@ -746,7 +808,7 @@ export async function control(path, body) {
 		reset(body);
 		return send(200, { ok: true });
 	}
-	if (path === '/__mock/state') return send(200, { testCalls: state.testCalls, runCalls: state.runCalls, uploadOrder: state.uploadOrder, intake: state.intake, intakePuts: state.intakePuts, notifyTests: state.notifyTests, routeCalls: state.routeCalls, probeCalls: state.probeCalls, fetchCalls: state.fetchCalls, cancelCalls: state.cancelCalls, retryCalls: state.retryCalls, accounts: [...state.accounts.values()].map(accountView), runBodies: state.runBodies, reorderCalls: state.reorderCalls, deltaCalls: state.deltaCalls, compareCalls: state.compareCalls, mirrorCalls: state.mirrorCalls, fillCalls: state.fillCalls, tokens: state.tokens, linkCalls: state.linkCalls, sourceTests: state.sourceTests, provisionCalls: state.provisionCalls, policies: { server: Object.fromEntries(state.policies.server), account: Object.fromEntries(state.policies.account) } });
+	if (path === '/__mock/state') return send(200, { testCalls: state.testCalls, runCalls: state.runCalls, uploadOrder: state.uploadOrder, intake: state.intake, intakePuts: state.intakePuts, notifyTests: state.notifyTests, routeCalls: state.routeCalls, accountPuts: state.accountPuts, probeCalls: state.probeCalls, fetchCalls: state.fetchCalls, cancelCalls: state.cancelCalls, retryCalls: state.retryCalls, accounts: [...state.accounts.values()].map(accountView), runBodies: state.runBodies, reorderCalls: state.reorderCalls, deltaCalls: state.deltaCalls, compareCalls: state.compareCalls, mirrorCalls: state.mirrorCalls, fillCalls: state.fillCalls, fillSelections: state.fillSelections, tokens: state.tokens, linkCalls: state.linkCalls, sourceTests: state.sourceTests, provisionCalls: state.provisionCalls, policies: { server: Object.fromEntries(state.policies.server), account: Object.fromEntries(state.policies.account) } });
 	if (path === '/__mock/mirror') {
 		// What the next mirror comparisons find, per mailbox id: { add, update, delete } by kind, `holds` (what the
 		// destination holds, the base of the safety limit), `block` (a code that stops the mailbox whatever the rest),
@@ -760,6 +822,9 @@ export async function control(path, body) {
 	if (path === '/__mock/fill') {
 		// A block code per mailbox id for the next fill requests: { blocks: { 2: 'no_index' } }.
 		state.fillBlocks = new Map(Object.entries(body.blocks ?? {}).map(([id, code]) => [Number(id), code]));
+		// extra: more missing mails per comparison (paging, sorting, search); previewFail: item ids whose preview fails (502).
+		if (body.extra != null) state.fillExtra = body.extra;
+		if (body.previewFail) state.previewFail = body.previewFail;
 		return send(200, { ok: true });
 	}
 	if (path === '/__mock/provision') {
@@ -827,13 +892,19 @@ export async function handle(req) {
 
 	if (parts[0] === 'servers') {
 		if (parts.length === 1) {
-			if (m === 'GET') return send(200, [...state.servers.values()]);
+			if (m === 'GET') {
+				// internal=1: also the hidden server of each tenant mailboxes are written to.
+				const internal = url.searchParams.get('internal') ? [...state.sourceConnections.values()].filter((c) => [...state.accounts.values()].some((a) => a.target?.connection?.id === c.id)).map((c) => ({ ...makeServer(1000 + c.id, c.name, ''), connection_id: c.id })) : [];
+				return send(200, [...state.servers.values(), ...internal]);
+			}
 			const id = state.next.server++;
 			const server = { ...makeServer(id, '', ''), ...json(), id };
 			state.servers.set(id, server);
 			return send(201, server);
 		}
 		const server = state.servers.get(Number(parts[1]));
+		// The hidden server of a tenant: its policy is the tenant's business, not set here.
+		if (!server && parts[2] === 'policy' && m === 'PUT' && state.sourceConnections.has(Number(parts[1]) - 1000)) return fail(409, 'the server of a tenant has no policy of its own');
 		if (!server) return fail(404, 'unknown server');
 		if (parts[2] === 'policy') {
 			if (m === 'PUT') {
@@ -887,6 +958,13 @@ export async function handle(req) {
 		const body = json();
 		const spec = CATALOGUE.find((c) => c.kind === parts[1]);
 		if (!spec) return fail(404, 'unknown connector');
+		if (body.role === 'target' && body.connection_id != null) {
+			// A mailbox in a tenant: the tenant's credentials. Without the write permission it works with a warning.
+			const conn = state.sourceConnections.get(Number(body.connection_id));
+			state.probeCalls.push({ kind: parts[1], body });
+			if (!conn) return fail(404, 'unknown source connection');
+			return send(200, { ok: true, msg: 'connection successful', quota: null, ...(conn.writable ? {} : { warning: 'missing application permission Mail.ReadWrite: fill missing can compare, nothing can be written' }) });
+		}
 		const account = body.account_id != null ? state.accounts.get(body.account_id) : null;
 		const key = body.role === 'source' ? 'srcSecrets' : 'tgtSecrets';
 		const current = account && account[body.role]?.kind === parts[1] ? account[key] : {};
@@ -958,14 +1036,27 @@ export async function handle(req) {
 	if (parts[0] === 'accounts') {
 		if (parts[1] === 'csv-template') return send(200, 'email;password;login\nalice@example.com;password;\n', { 'Content-Type': 'text/csv' });
 		if (parts[1] === 'import-csv') return send(200, { created: 1, updated: 0, errors: [{ line: 3, msg: 'invalid email address' }], warnings: [{ line: 4, msg: "PST 'missing.pst' is not on the server: not linked" }] });
-		if (parts[1] === 'export-csv') return send(200, 'email;login;server;pst;mail;calendar;contacts;source_kind\r\nalice@example.com;;Production;alice.pst;1;1;1;\r\n', { 'Content-Type': 'text/csv; charset=utf-8' });
+		if (parts[1] === 'export-csv') return send(200, 'email;login;server;pst;mail;calendar;contacts;source_kind;target_connection;target_mailbox\r\nalice@example.com;;Production;alice.pst;1;1;1;;;\r\n', { 'Content-Type': 'text/csv; charset=utf-8' });
 		if (parts.length === 1) {
 			if (m === 'GET') {
 				const server = url.searchParams.get('server_id');
 				return send(200, [...state.accounts.values()].filter((a) => !server || a.server_id === Number(server)).sort((a, b) => a.email.localeCompare(b.email)).map(accountView));
 			}
 			const body = json();
-			if ([...state.accounts.values()].some((a) => a.server_id === body.server_id && a.email === body.email)) return fail(409, 'this mailbox already exists on this server');
+			if (body.target_connection_id != null) {
+				// A mailbox of a tenant: in the tenant's own server (not listed), no password, its target linked to the tenant.
+				const conn = state.sourceConnections.get(Number(body.target_connection_id));
+				if (!conn) return fail(404, 'unknown source connection');
+				const taken = mailboxTaken(String(body.target_config?.mailbox ?? '').trim() || body.email, { tenant: conn.id });
+				if (taken) return exists(taken, 'this mailbox already exists in this tenant');
+				const id = state.next.account++;
+				const account = makeAccount(id, body.email, 1000 + conn.id, { has_password: false, pst_id: body.pst_id ?? null, target: linkedTarget(conn, body.target_config, body.email), tgtSecrets: {} });
+				state.accounts.set(id, account);
+				publish('account', accountView(account));
+				return send(201, accountView(account));
+			}
+			const taken = mailboxTaken(body.email, { server: body.server_id });
+			if (taken) return exists(taken, 'this mailbox already exists on this server');
 			const id = state.next.account++;
 			const account = makeAccount(id, body.email, body.server_id, { login: body.login || body.email, has_password: !!body.password });
 			state.accounts.set(id, account);
@@ -977,6 +1068,14 @@ export async function handle(req) {
 		if (parts[2] === 'test') {
 			state.testCalls[account.id] = (state.testCalls[account.id] ?? 0) + 1;
 			await new Promise((r) => setTimeout(r, state.testDelay));
+			if (account.target?.connection) {
+				// A tenant without the write permission: the mailbox is reachable, fill missing can compare, nothing is written.
+				const writable = !!state.sourceConnections.get(account.target.connection.id)?.writable;
+				const result = { target: writable ? { ok: true, msg: 'connection successful', quota: null } : { ok: true, warning: true, msg: 'missing application permission Mail.ReadWrite: the tenant can be read (fill missing compares), not written', quota: null } };
+				Object.assign(account, { status: 'ok', last_test: Date.now() / 1000, last_test_result: result });
+				publish('account', accountView(account));
+				return send(200, result);
+			}
 			const ok = !account.email.startsWith('bob');
 			const result = { imap: { ok: true, msg: 'IMAP connection successful', quota: null }, caldav: { ok, msg: ok ? 'CalDAV reachable' : 'HTTP 401 from dav.example.com' }, carddav: { ok: true, msg: 'CardDAV reachable' } };
 			account.status = ok ? 'ok' : 'error';
@@ -1009,6 +1108,19 @@ export async function handle(req) {
 				account.target = { kind: null, config: {}, has_secret: false };
 				account[key] = {};
 			} else {
+				if (role === 'target' && body.connection_id != null) {
+					const conn = state.sourceConnections.get(Number(body.connection_id));
+					if (!conn) return fail(404, 'unknown source connection');
+					const next = linkedTarget(conn, body.config, account.email);
+					const taken = mailboxTaken(next.config.mailbox, { tenant: conn.id }, account.id);
+					if (taken) return exists(taken, 'this mailbox already exists in this tenant');
+					const same = account.target?.connection?.id === conn.id;
+					if (same && (account.target.config?.root_folder ?? '') !== (next.config.root_folder ?? '') && body.resend == null) return fail(409, { code: 'root_folder_changed', msg: 'the root folder changes: send everything again under it (resend true) or keep the history (resend false)' });
+					account.target = next;
+					account.tgtSecrets = {};
+					publish('account', accountView(account));
+					return send(200, accountView(account));
+				}
 				if (role === 'source' && body.connection_id != null) {
 					const conn = state.sourceConnections.get(Number(body.connection_id));
 					if (!conn) return fail(404, 'unknown source connection');
@@ -1038,6 +1150,7 @@ export async function handle(req) {
 			return send(200, accountView(account));
 		}
 		if (parts[2] === 'pst') {
+			if (jobActive(account.id)) return fail(409, 'a job is active for this mailbox');
 			account.pst_id = json().pst_id ?? null;
 			publish('account', accountView(account));
 			return send(200, accountView(account));
@@ -1045,6 +1158,21 @@ export async function handle(req) {
 		if (m === 'GET') return send(200, accountView(account));
 		if (m === 'PUT') {
 			const body = json();
+			state.accountPuts.push({ id: account.id, body });
+			const tenant = account.target?.connection?.id ?? null;
+			if (tenant != null) {
+				// A mailbox in a tenant: no login nor password of its own, and it stays in the tenant.
+				for (const key of ['password', 'login']) if (body[key] !== undefined) return fail(422, `${key} does not apply to a mailbox in a tenant`);
+				if (body.server_id != null && body.server_id !== account.server_id) return fail(422, 'a mailbox in a tenant stays in it: change its target instead');
+			}
+			if (body.email && body.email !== account.email) {
+				const taken = tenant != null ? mailboxTaken(body.email, { tenant }, account.id) : mailboxTaken(body.email, { server: body.server_id ?? account.server_id }, account.id);
+				if (taken) return exists(taken, 'this mailbox already exists');
+				// The tenant mailbox follows the address when it was the address.
+				if (tenant != null && String(account.target.config?.mailbox ?? '').toLowerCase() === account.email.toLowerCase()) account.target = { ...account.target, config: { ...account.target.config, mailbox: body.email } };
+				account.email = body.email;
+			}
+			if (body.server_id != null) account.server_id = body.server_id;
 			if (body.options) account.options = { ...account.options, ...body.options };
 			if (body.password) account.status = 'new';
 			if (body.login !== undefined) account.login = body.login || account.email;
@@ -1144,6 +1272,11 @@ export async function handle(req) {
 		state.runBodies.push(body);
 		const dry = body.dry_run !== false;
 		const options = body.fill ?? {};
+		let file = null;
+		if (body.pst_id != null) {
+			file = state.psts.get(Number(body.pst_id));
+			if (!file || file.status !== 'valid') return fail(422, 'pst_id: not a valid file');
+		}
 		const accounts = [];
 		const jobs = [];
 		for (const id of body.account_ids ?? []) {
@@ -1154,7 +1287,7 @@ export async function handle(req) {
 				accounts.push({ account_id: id, email: account?.email ?? null, ready: false, blocked: [{ code, message: FILL_BLOCKS[code] ?? code, ...(active ? { job_id: active.id } : {}) }], notes: [] });
 				continue;
 			}
-			const job = startFill(account, options, dry);
+			const job = startFill(account, options, dry, file);
 			publish('job', job);
 			jobs.push(job);
 			accounts.push({ account_id: id, email: account.email, ready: true, blocked: [], notes: [], job_id: job.id });
@@ -1253,26 +1386,63 @@ export async function handle(req) {
 		if (action === 'missing' || action === 'missing.csv' || action === 'fill-apply') {
 			if (job.mode !== 'fill') return fail(409, 'not a fill missing job');
 			const items = state.fillItems.get(job.id) ?? [];
+			const reviewable = job.fill?.dry_run && ['done', 'done_with_errors'].includes(job.status);
+			if (action === 'missing' && parts[3] === 'selection') {
+				if (m !== 'PUT') return fail(405, 'method not allowed');
+				if (!reviewable) return fail(409, 'the selection can only change on a finished dry run');
+				const body = json();
+				state.fillSelections.push({ job: job.id, ...body });
+				const q = new URLSearchParams();
+				for (const key of ['kind', 'status', 'folder', 'q']) if (body[key]) q.set(key, String(body[key]));
+				if (body.weak != null) q.set('weak', String(body.weak));
+				const rows = Array.isArray(body.ids) ? items.filter((i) => body.ids.includes(i.id)) : fillFilter(items, q);
+				for (const i of rows) i.selected = body.selected ? 1 : 0;
+				return send(200, fillSelection(items));
+			}
+			if (action === 'missing' && parts[3] === 'summary') {
+				const account = state.accounts.get(job.account_id);
+				const on = items.filter((i) => i.selected);
+				const kinds = {};
+				for (const i of on) kinds[i.kind] = (kinds[i.kind] ?? 0) + 1;
+				const conn = account?.target?.connection ?? null;
+				const server = conn ? null : (state.servers.get(account?.server_id)?.name ?? null);
+				return send(200, { items: on.length, bytes: on.reduce((n, i) => n + (i.size ?? 0), 0), forced: on.filter((i) => WEAK_FILL.has(i.status)).length, kinds, destination: { account_id: job.account_id, mailbox: String(account?.target?.config?.mailbox || account?.email || ''), tenant: conn?.name ?? null, server }, options: job.fill.options, pst: job.fill.pst ?? null, note: null });
+			}
+			if (action === 'missing' && parts[4] === 'preview') {
+				const item = items.find((i) => i.id === Number(parts[3]));
+				if (!item) return fail(404, 'unknown item');
+				await new Promise((res) => setTimeout(res, state.previewDelay ?? 300));
+				if (state.previewFail?.includes(item.id)) return fail(502, 'the source could not be read: PST block 0x3f2 unreadable');
+				return send(200, {
+					id: item.id,
+					kind: item.kind,
+					folder: item.folder,
+					size: item.size,
+					headers: { from: item.sender ?? '', to: item.recipients ?? '', cc: '', date: item.date ? new Date(item.date * 1000).toISOString() : '', subject: item.subject ?? '' },
+					text: `Hello,\n\nPlease find the details of "${item.subject}" below.\n\nBest regards`,
+					truncated: false,
+					attachments: item.attachments ? [{ name: 'contract-signed.pdf', type: 'application/pdf', size: 48_213 }] : []
+				});
+			}
 			if (action === 'missing') {
-				const kind = url.searchParams.get('kind');
-				const status = url.searchParams.get('status');
 				const offset = Number(url.searchParams.get('offset') ?? 0);
 				const limit = Number(url.searchParams.get('limit') ?? 200);
-				const weak = url.searchParams.get('weak');
-				const isWeak = (i) => i.status === 'present_by_headers' || i.status === 'present_by_content';
-				const list = items.filter((i) => (!kind || i.kind === kind) && (!status || i.status === status) && (weak === null || isWeak(i) === (weak === 'true')));
-				return send(200, { total: list.length, items: list.slice(offset, offset + limit), incomplete: job.fill?.incomplete ?? [] });
+				const list = fillSort(fillFilter(items, url.searchParams), url.searchParams.get('sort'), url.searchParams.get('order'));
+				return send(200, { total: list.length, items: list.slice(offset, offset + limit), incomplete: job.fill?.incomplete ?? [], ...fillSelection(items) });
 			}
 			if (action === 'missing.csv') {
-				const lines = ['kind,folder,target_folder,date_utc,from,subject,status,error', ...items.map((i) => [i.kind, i.folder, i.target, i.date ? new Date(i.date * 1000).toISOString().slice(0, 19).replace('T', ' ') : '', i.sender ?? '', i.subject ?? '', i.status, ''].join(','))];
+				const lines = ['kind,folder,target_folder,date_utc,from,subject,status,error,to,size,attachments,selected,forced', ...items.map((i) => [i.kind, i.folder, i.target, i.date ? new Date(i.date * 1000).toISOString().slice(0, 19).replace('T', ' ') : '', i.sender ?? '', i.subject ?? '', i.status, '', i.recipients ?? '', i.size ?? '', i.attachments ?? '', i.selected, i.forced].join(','))];
 				return send(200, lines.join('\r\n') + '\r\n', { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="missing-items-job-${job.id}.csv"` });
 			}
 			if (m !== 'POST') return fail(405, 'method not allowed');
 			if (!['done', 'done_with_errors', 'stopped', 'failed'].includes(job.status)) return fail(409, `the job is not finished ('${job.status}')`);
 			const busy = [...state.jobs.values()].find((j) => j.account_id === job.account_id && ['queued', 'running', 'paused', 'stopping'].includes(j.status));
 			if (busy) return fail(409, `job ${busy.id} of this mailbox is not over`);
-			state.fillCalls.push({ apply: job.id });
-			const created = startFill(state.accounts.get(job.account_id), job.fill.options, false);
+			const body = json() ?? {};
+			if (job.fill.dry_run && !items.some((i) => i.selected)) return fail(409, 'no item is selected');
+			state.fillCalls.push({ apply: job.id, body });
+			const options = { ...job.fill.options, ...(body.into ? { into: body.into, recovered_folder: body.into === 'recovered' ? body.recovered_folder || null : null } : {}) };
+			const created = startFill(state.accounts.get(job.account_id), options, false, job.fill.pst ?? null, job.fill.dry_run ? job : null);
 			publish('job', created);
 			return send(200, created);
 		}
@@ -1662,12 +1832,32 @@ function tenantCheck(config, secrets) {
 	roles('Tasks', 'tasks', 'optional', secret.startsWith('full'), 'Tasks.Read.All');
 	checks.push({ key: 'probe_directory', ok: true, level: 'required', msg: 'The directory can be read.' });
 	checks.push({ key: 'probe_mailbox', ok: true, level: 'required', msg: 'Exchange accepts the application on a mailbox.' });
-	return { ok: true, checks, tenant_name: 'Contoso' };
+	return { ok: true, checks, tenant_name: 'Contoso', write: false };
 }
 
 function tenantView(c) {
 	const accounts = [...state.accounts.values()].filter((a) => a.source?.connection?.id === c.id).length;
-	return { id: c.id, name: c.name, kind: c.kind, config: c.config, has_secret: Object.keys(c.secrets).length > 0, notes: c.notes, last_test: c.last_test, last_test_result: c.last_test_result, accounts, provisioned: c.provisioned ?? null, created_at: c.created_at };
+	const targets = [...state.accounts.values()].filter((a) => a.target?.connection?.id === c.id).length;
+	return { id: c.id, name: c.name, kind: c.kind, config: c.config, has_secret: Object.keys(c.secrets).length > 0, notes: c.notes, last_test: c.last_test, last_test_result: c.last_test_result, accounts, targets, can_target: c.kind === 'm365_graph', provisioned: c.provisioned ?? null, created_at: c.created_at };
+}
+
+/** Same rules as the server: an address has one mailbox per destination (a server, or a tenant on its mailbox), case aside. */
+function mailboxTaken(email, where, except = null) {
+	const want = String(email ?? '').trim().toLowerCase();
+	return [...state.accounts.values()].find((a) => {
+		if (a.id === except) return false;
+		if (where.tenant != null) return a.target?.connection?.id === where.tenant && String(a.target.config?.mailbox || a.email).toLowerCase() === want;
+		return a.server_id === where.server && a.email.toLowerCase() === want;
+	});
+}
+const exists = (a, msg) => fail(409, { msg, code: 'mailbox_exists', account_id: a.id, pst_id: a.pst_id ?? null });
+const jobActive = (id) => [...state.jobs.values()].some((j) => j.account_id === id && ['queued', 'running', 'paused', 'stopping'].includes(j.status));
+
+/** Same rules as target_links.linked_config: the mailbox fields of a target written to a tenant. */
+function linkedTarget(conn, config, email) {
+	const out = { mailbox: String(config?.mailbox ?? '').trim() || email, import_mode: config?.import_mode || 'import_mime', send_invitations: !!config?.send_invitations };
+	for (const k of ['root_folder', 'time_zone']) if (config?.[k]) out[k] = String(config[k]);
+	return { kind: conn.kind, config: out, has_secret: true, connection: { id: conn.id, name: conn.name, kind: conn.kind } };
 }
 
 function tenantConfig(body) {
@@ -1778,6 +1968,19 @@ function flowView(flow) {
 	flow.polls++;
 	if (flow.fail === 'expired' && flow.polls > 1) return { status: 'expired', step: null, error: 'The code expired before the sign-in: start again.', error_code: 'expired', connection: null };
 	if (flow.fail === 'admin' && flow.polls > 2) return { status: 'error', step: 'app', error: 'Creating the application was refused: the account must be Global Administrator or Application Administrator of the client tenant (Graph 403 Authorization_RequestDenied: Insufficient privileges to complete the operation.).', error_code: 'not_admin', connection: null };
+	if (flow.grant) {
+		if (flow.polls <= 1) return { status: 'waiting', step: 'signin', error: null, error_code: null, connection: null };
+		// The application recorded is no longer the one the connection signs in with: refused before anything changes.
+		if (flow.fail === 'app_changed') return { status: 'error', step: 'app', error: 'The application created by Connect with Microsoft is no longer the one this connection uses (its client ID changed): add the write permissions to the application in use by hand (see docs/exchange.md).', error_code: 'app_changed', connection: null };
+		if (flow.polls === 2) return { status: 'working', step: 'consent', error: null, error_code: null, connection: null };
+		const conn = state.sourceConnections.get(flow.connectionId);
+		if (conn) {
+			conn.writable = true;
+			conn.provisioned = { ...conn.provisioned, access: 'write' };
+			conn.last_test_result = { ...(conn.last_test_result ?? { ok: true, checks: [] }), write: true };
+		}
+		return { status: 'done', step: 'propagation', error: null, error_code: null, connection: conn ? tenantView(conn) : null };
+	}
 	if (flow.remove) {
 		if (flow.polls <= 1) return { status: 'waiting', step: 'signin', error: null, error_code: null, connection: null };
 		if (flow.polls === 2) return { status: 'working', step: 'remove', error: null, error_code: null, connection: null };
@@ -1790,6 +1993,11 @@ function flowView(flow) {
 	if (flow.polls <= PROVISION_STEPS.length) return { status: 'working', step, error: null, error_code: null, connection: null };
 	if (!flow.connectionId) {
 		const conn = { id: state.tenantNext++, name: flow.name || 'Fabrikam', kind: 'm365_graph', config: { tenant_id: '3c9e7a10-5b42-4d18-8f6a-1e2d4c7b9a05', client_id: 'a7d5e2b4-9c18-4f03-b6a1-8e0d3f5c2b79', cloud: flow.cloud || 'global' }, secrets: { client_secret: 'full-provisioned' }, notes: null, last_test: Date.now() / 1000, last_test_result: tenantCheck({}, { client_secret: 'full-provisioned' }), provisioned: { app_object_id: 'f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b', sp_object_id: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', created_at: Date.now() / 1000 }, created_at: Date.now() / 1000 };
+		if (flow.access === 'write') {
+			conn.writable = true;
+			conn.provisioned.access = 'write';
+			conn.last_test_result.write = true;
+		}
 		state.sourceConnections.set(conn.id, conn);
 		flow.connectionId = conn.id;
 	}
@@ -1830,7 +2038,7 @@ function handleTenants(parts, m, json, query) {
 		if (!state.provisionOn) return fail(409, 'Connect with Microsoft is not configured');
 		if (parts.length === 1 && m === 'POST') {
 			const body = json();
-			return startFlow({ cloud: body.cloud ?? null, name: String(body.name ?? '').trim() || null });
+			return startFlow({ cloud: body.cloud ?? null, name: String(body.name ?? '').trim() || null, access: body.access ?? 'read' });
 		}
 		const flow = state.flows.get(parts[1]);
 		if (!flow) return fail(404, 'unknown flow');
@@ -1874,13 +2082,20 @@ function handleTenants(parts, m, json, query) {
 	}
 	const conn = C.get(Number(parts[0]));
 	if (!conn) return fail(404, 'unknown source connection');
+	if (parts[1] === 'grant-write' && m === 'POST') {
+		if (!state.provisionOn || !conn.provisioned) return fail(409, 'this connection was not created by Connect with Microsoft: add the write permissions to its application by hand (see docs/exchange.md)');
+		return startFlow({ grant: true, connectionId: conn.id });
+	}
 	if (parts[1] === 'deprovision' && m === 'POST') {
 		if (!state.provisionOn || !conn.provisioned) return fail(409, 'this connection was not created by Connect with Microsoft');
+		const using = [...state.accounts.values()].filter((a) => a.target?.connection?.id === conn.id || a.source?.connection?.id === conn.id).length;
+		if (using) return fail(409, `${using} mailbox(es) read from or write to this tenant: move or delete them first`);
 		return startFlow({ remove: true, connectionId: conn.id });
 	}
 	if (parts[1] === 'test' && m === 'POST') {
 		conn.healed = true;
 		const result = tenantCheck(conn.config, conn.secrets);
+		if (result.ok) result.write = !!conn.writable;
 		state.sourceTests.push({ id: conn.id, kind: conn.kind, config: conn.config, has_secret: true });
 		conn.last_test = Date.now() / 1000;
 		conn.last_test_result = result;

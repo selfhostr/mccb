@@ -1,7 +1,7 @@
 import { davDetected } from '../../src/lib/logic/dav.ts';
 import { describe, expect, it } from 'vitest';
 import type { Account, Job, Pst } from '../../src/lib/api/types.ts';
-import { connectionCounts, connectionOf, currentResult, importedBytes, importPlan, jobPercent, matchesFilter, overallProgress, rowRank, sizeTotals, summarize, testPassed } from '../../src/lib/logic/accounts.ts';
+import { connectionCounts, connectionOf, currentResult, importedBytes, importPlan, jobPercent, matchesFilter, overallProgress, rowRank, sizeTotals, summarize, testPassed, testProbes } from '../../src/lib/logic/accounts.ts';
 import { createCoalescer } from '../../src/lib/logic/coalesce.ts';
 import { maskEmail, maskFile, maskHost, maskText } from '../../src/lib/logic/mask.ts';
 import { legacyRedirect, matchRoute, rowHref } from '../../src/lib/logic/routes.ts';
@@ -225,6 +225,11 @@ describe('accounts', () => {
 	it('a test passes only when every protocol passes', () => {
 		expect(testPassed({ imap: { ok: true, msg: '' }, caldav: { ok: false, msg: 'x' } })).toBe(false);
 		expect(testPassed({ imap: { ok: true, msg: '' }, caldav: { ok: true, msg: '' } })).toBe(true);
+		// A mailbox written to a tenant: its access to the tenant is the test.
+		expect(testPassed({ target: { ok: false, msg: 'missing application permission Mail.ReadWrite' } })).toBe(false);
+		expect(testPassed({ target: { ok: true, msg: '' } })).toBe(true);
+		expect(testProbes({ target: { ok: true, msg: '' } }, 'Tenant')).toEqual([{ key: 'target', name: 'Tenant' }]);
+		expect(testProbes({ imap: { ok: true, msg: '' } }, 'Tenant').map((p) => p.key)).toEqual(['imap', 'caldav', 'carddav']);
 	});
 
 	it('summarizes', () => {

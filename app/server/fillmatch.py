@@ -43,7 +43,7 @@ MID_DATE_SLACK = 86400           # same Message-ID: also the same subject, or da
 GENERATED_MIDS = ("@pst-import.invalid",)  # made up by mccb for a PST item without one: says nothing
 LABEL_MAX = 200
 _WS = re.compile(r"\s+")
-MAIL_FIELDS = "MESSAGE-ID DATE FROM SUBJECT " + IMPORT_HEADER.upper()
+MAIL_FIELDS = "MESSAGE-ID DATE FROM TO SUBJECT " + IMPORT_HEADER.upper()  # TO: the list of a fill job
 
 # why an item is present (report keys)
 BY_IMPORT_ID, BY_MESSAGE_ID, BY_HEADERS, BY_UID, BY_CONTENT, BY_MIGRATED, BY_RESOURCE = (

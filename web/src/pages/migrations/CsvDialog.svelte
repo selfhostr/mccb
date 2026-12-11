@@ -6,6 +6,7 @@
 	import { errorText, post } from '../../lib/api/client.ts';
 	import type { CsvResult } from '../../lib/api/types.ts';
 	import { data } from '../../lib/stores/data.svelte.ts';
+	import { sources } from '../../lib/stores/sources.svelte.ts';
 	import Button from '../../lib/ui/Button.svelte';
 	import Dialog from '../../lib/ui/Dialog.svelte';
 	import ErrorNotice from '../../lib/ui/ErrorNotice.svelte';
@@ -14,8 +15,13 @@
 
 	let { defaultServer = null, onclose }: { defaultServer?: number | null; onclose: () => void } = $props();
 
+	void sources.load();
+
 	const initialServer = untrack(() => defaultServer ?? data.servers[0]?.id ?? 0);
-	let serverId = $state(initialServer);
+	/** `server-<id>` or `tenant-<id>`: the mailboxes of a tenant need their address only. */
+	let to = $state(`server-${initialServer}`);
+	const serverId = $derived(to.startsWith('server-') ? Number(to.slice(7)) : 0);
+	const tenantId = $derived(to.startsWith('tenant-') ? Number(to.slice(7)) : null);
 	let input = $state<HTMLInputElement>();
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -29,12 +35,13 @@
 		error = null;
 		const body = new FormData();
 		body.append('file', file);
-		body.append('server_id', String(serverId));
+		if (tenantId != null) body.append('connection_id', String(tenantId));
+		else body.append('server_id', String(serverId));
 		try {
 			result = await post<CsvResult>('/accounts/import-csv', body);
 			await data.load();
 			// Every new or changed password is checked at once: the list shows which mailboxes answer.
-			const fresh = [...data.accounts.values()].filter((a) => a.server_id === serverId && a.status === 'new' && a.has_password).map((a) => a.id);
+			const fresh = [...data.accounts.values()].filter((a) => (tenantId != null ? a.target?.connection?.id === tenantId : a.server_id === serverId && a.has_password) && a.status === 'new').map((a) => a.id);
 			if (fresh.length) data.test(fresh);
 		} catch (err) {
 			error = errorText(err);
@@ -54,14 +61,21 @@
 			<li><div class="flex flex-col gap-2">
 				<span>{m.migrations_csv_step_lines()}</span>
 				<code class="rounded-plate bg-surface-2 p-2 font-mono text-xs">email;password;login</code>
+				<span class="text-xs text-ink-3">{m.migrations_csv_tenant_hint()}</span>
+				<span class="text-xs text-ink-3" data-testid="csv-tenant-columns">{m.migrations_csv_tenant_columns()}</span>
 			</div></li>
 			<li><div class="flex flex-col gap-3">
 				<span>{m.migrations_csv_step_import()}</span>
 				<Field label={m.migrations_account_server()}>
-					<select class="input" bind:value={serverId}>
+					<select class="input" bind:value={to} data-testid="csv-destination">
 						{#each data.servers as server (server.id)}
-							<option value={server.id}>{server.name}</option>
+							<option value={`server-${server.id}`}>{server.name}</option>
 						{/each}
+						{#if sources.targets.length}
+							<optgroup label={m.targets_group()}>
+								{#each sources.targets as c (c.id)}<option value={`tenant-${c.id}`}>{m.targets_option({ name: c.name })}</option>{/each}
+							</optgroup>
+						{/if}
 					</select>
 				</Field>
 				<Field label={m.migrations_csv_file()}>

@@ -111,10 +111,20 @@ export function endpointBody(kind: string, role: ConnectorRole | null | undefine
 	return body;
 }
 
-/** One short line for a stored endpoint: its label and the first plain value of its config. */
+/** A target written through a connection (a tenant): its name and the mailbox written to. Null otherwise. */
+export function linkedTarget(endpoint: Endpoint | null | undefined): { id: number; name: string; mailbox: string } | null {
+	const connection = endpoint?.kind ? endpoint.connection : null;
+	if (!connection) return null;
+	const mailbox = endpoint?.config?.mailbox;
+	return { id: connection.id, name: connection.name, mailbox: typeof mailbox === 'string' ? mailbox : '' };
+}
+
+/** One short line for a stored endpoint: its label and the first plain value of its config. A target linked to a tenant: the tenant and the mailbox. */
 export function endpointSummary(catalogue: readonly Connector[], endpoint: Endpoint | null | undefined, role: Role): { kind: string; label: string; detail: string } | null {
 	const kind = endpoint?.kind;
 	if (!kind || (role === 'source' && isFileKind(kind))) return null;
+	const linked = role === 'target' ? linkedTarget(endpoint) : null;
+	if (linked) return { kind, label: linked.name, detail: linked.mailbox };
 	const fields = fieldsOf(findKind(catalogue, kind)?.[role]);
 	const config = endpoint.config ?? {};
 	const names = fields.length ? fields.filter((f) => !f.secret && f.type !== 'boolean').map((f) => f.name) : Object.keys(config);

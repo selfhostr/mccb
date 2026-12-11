@@ -618,8 +618,9 @@ def batch_action(bid: int, action: str) -> dict:
                 from . import crash
                 # a fill missing job stays one: a full or errors-only run would copy what the target already holds
                 mode = "fill" if j["mode"] == "fill" else "errors" if st == "done_with_errors" else "full"
+                from . import runs
                 db.ex("UPDATE jobs SET status='queued', mode=?, error=NULL, finished_at=NULL, phase='precheck', "
-                      "pause_reason=NULL WHERE id=?", (mode, jid))
+                      "pause_reason=NULL, target_key=? WHERE id=?", (mode, runs.target_key(j["account_id"]), jid))
                 crash.reset_crashes(jid)
                 repo.log(jid, "Rerun (batch): errors only" if mode == "errors" else
                          "Rerun (batch): fill missing, compared afresh" if mode == "fill" else "Rerun (batch)")

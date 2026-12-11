@@ -21,6 +21,12 @@ Import through the UI (**New migration**, then **Import a CSV file**) or `POST /
 - Response: `{created, updated, errors:[{line,msg}]}` (an address already present on that server is
   updated).
 
+## Into a Microsoft 365 tenant
+
+Pick the tenant as the destination in the dialog, or send `connection_id` instead of `server_id`. The tenant holds the credentials: a column of addresses is enough, `password` and `login` are ignored. Each new mailbox is created for the tenant, its destination linked to it with its address as `mailbox`, or the `target_mailbox` column when the file has one (see [Migrate into a Microsoft 365 tenant](exchange.md#migrate-into-a-microsoft-365-tenant)). An address already there is updated, never created twice; a tenant mailbox already written by another mccb mailbox is refused for that line. Each line is checked before anything is written for it. The optional columns below work the same way.
+
+The export writes two more columns, `target_connection` (the name of the tenant) and `target_mailbox`, filled for the mailboxes written to a tenant. Imported again, into any server, such a line goes back to that tenant: no IMAP mailbox is created for it. A `target_connection` that names no tenant (or two) is an error for that line.
+
 ## Optional columns
 
 With a header line, the file may carry more columns, in any order:

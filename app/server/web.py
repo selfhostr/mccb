@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import shutil
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,8 +16,9 @@ from starlette.background import BackgroundTask
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..connectors import wiring
 from ..connectors.wiring import items_key_of_account, sync_files_source
-from . import crash, csvaccounts, csvimport, db, mailbox_size, planning, preview, repo, runs, tokens, uploads
+from . import crash, csvaccounts, csvimport, db, mailbox_size, planning, preview, repo, runs, target_links, tokens, uploads
 from .api_connectors import router as connectors_router
 from .api_planning import router as planning_router
 from .api_dedup import router as dedup_router
@@ -202,8 +204,16 @@ def _srv_values(s: ServerIn, current=None) -> tuple:
 
 
 @app.get("/api/servers")
-def list_servers():
-    return [repo.server_view(r) for r in db.q("SELECT * FROM servers ORDER BY name, id")]
+def list_servers(internal: int = 0):
+    """`internal=1`: the internal servers of the connections used as destination too (see target_links.py)."""
+    where = "" if internal else "WHERE connection_id IS NULL "
+    return [repo.server_view(r) for r in db.q(f"SELECT * FROM servers {where}ORDER BY name, id")]
+
+
+def _not_internal(r) -> None:
+    if r["connection_id"] is not None:
+        raise HTTPException(409, "this is the internal server of a tenant used as destination: it follows the tenant "
+                                 "(Settings, Servers)")
 
 
 @app.post("/api/servers", status_code=201)
@@ -222,6 +232,7 @@ def get_server(sid: int):
 @app.put("/api/servers/{sid}")
 def update_server(sid: int, s: ServerIn):
     cur = _server_or_404(sid)
+    _not_internal(cur)
     db.ex("UPDATE servers SET name=?,imap_host=?,imap_port=?,imap_security=?,verify_tls=?,root_folder=?,caldav_url=?,"
           "carddav_url=?,dav_enabled=?,workers=?,notes=?,tuning=?,builders=? WHERE id=?", (*_srv_values(s, cur), sid))
     new = db.q1("SELECT * FROM servers WHERE id=?", (sid,))
@@ -236,7 +247,7 @@ _SRV_CONNECTION = ("imap_host", "imap_port", "imap_security", "verify_tls", "cal
 
 @app.delete("/api/servers/{sid}")
 def delete_server(sid: int):
-    _server_or_404(sid)
+    _not_internal(_server_or_404(sid))
     busy = db.q1("SELECT j.id FROM jobs j JOIN accounts a ON a.id=j.account_id WHERE a.server_id=? AND "
                  "j.status IN ('queued','running','paused','stopping')", (sid,))
     if busy:
@@ -310,7 +321,10 @@ def _probe_dav(r, kind: str, template: str | None) -> dict:
 
 # ======================================================================= accounts
 class AccountIn(BaseModel):
-    server_id: int
+    # one of the two: the server of the account, or a connection (a tenant) it writes to, with no server of its own
+    server_id: int | None = None
+    target_connection_id: int | None = None
+    target_config: dict[str, Any] | None = None  # with target_connection_id: mailbox fields (default mailbox: email)
     email: str
     password: str | None = None
     login: str | None = None
@@ -347,18 +361,49 @@ def list_accounts(server_id: int | None = None):
 
 @app.post("/api/accounts", status_code=201)
 def create_account(a: AccountIn):
-    _server_or_404(a.server_id)
+    """With `target_connection_id` (and no server_id) the account writes to that tenant, in its internal server:
+    only the address of the mailbox is needed, no password."""
+    conn = None
+    if a.target_connection_id is not None:
+        if a.server_id is not None:
+            raise HTTPException(422, "give server_id or target_connection_id, not both")
+        conn = target_links.connection_row(a.target_connection_id)
+        target_links.target_role(conn)
+        server_id = None
+    elif a.server_id is None:
+        raise HTTPException(422, "'server_id' is required")
+    else:
+        if _server_or_404(a.server_id)["connection_id"] is not None:
+            raise HTTPException(422, "give target_connection_id to create a mailbox in a tenant")
+        server_id = a.server_id
     email = a.email.strip()
     if not csvimport.EMAIL_RE.match(email):
         raise HTTPException(422, "invalid email address")
-    if db.q1("SELECT id FROM accounts WHERE server_id=? AND email=?", (a.server_id, email)):
-        raise HTTPException(409, "this mailbox already exists on this server")
+    if conn is not None:
+        _, mine = target_links.linked_config(conn, a.target_config, email)  # refused before anything is created
+        target_links.check_free(conn["id"], str(mine.get("mailbox") or ""))
+        server_id = target_links.tenant_server(conn)["id"]
+    elif (dup := db.q1("SELECT id, pst_id FROM accounts WHERE server_id=? AND email=?", (server_id, email))):
+        raise target_links.exists_error(dup, "on this server")
     o = a.options or {}
-    cur = db.ex("INSERT INTO accounts(server_id,email,login,password_enc,opt_mail,opt_calendar,opt_contacts,pst_id,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (a.server_id, email, (a.login or "").strip(), encrypt(a.password) if a.password else None,
-                 int(o.get("mail", True)), int(o.get("calendar", True)), int(o.get("contacts", True)),
-                 a.pst_id if a.pst_id and repo.get_pst(a.pst_id) else None, time.time()))
+    password = a.password if conn is None else None  # a tenant needs none: its connection holds the secret
+    try:
+        with db.tx():  # the account and its link to the tenant, or nothing
+            cur = db.ex("INSERT INTO accounts(server_id,email,login,password_enc,opt_mail,opt_calendar,opt_contacts,"
+                        "pst_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (server_id, email, (a.login or "").strip() if conn is None else "",
+                         encrypt(password) if password else None,
+                         int(o.get("mail", True)), int(o.get("calendar", True)), int(o.get("contacts", True)),
+                         a.pst_id if a.pst_id and repo.get_pst(a.pst_id) else None, time.time()))
+            if conn is not None:
+                target_links.link(db.q1("SELECT * FROM accounts WHERE id=?", (cur.lastrowid,)), conn, a.target_config)
+    except sqlite3.IntegrityError as e:  # created by another request meanwhile
+        if not target_links.is_unique_error(e):
+            raise
+        dup = db.q1("SELECT id, pst_id FROM accounts WHERE server_id=? AND email=?", (server_id, email))
+        if dup is None and conn is not None:
+            dup = target_links.mailbox_owner(conn["id"], str(mine.get("mailbox") or ""))
+        raise target_links.exists_error(dup, "in this tenant" if conn is not None else "on this server") from e
     sync_files_source(cur.lastrowid)
     return repo.get_account(cur.lastrowid)
 
@@ -368,18 +413,44 @@ def get_account(aid: int):
     return repo.account_view(_account_or_404(aid))
 
 
+def _job_active(aid: int) -> bool:
+    return db.q1("SELECT id FROM jobs WHERE account_id=? AND status IN ('queued','running','paused','stopping')",
+                 (aid,)) is not None
+
+
 @app.put("/api/accounts/{aid:int}")
 def update_account(aid: int, a: AccountUpdate):
+    """A mailbox of a tenant has no password nor login of its own (refused). Its address renamed renames its tenant
+    mailbox too when that was its address; what was written is forgotten only when the tenant mailbox changes."""
     r = _account_or_404(aid)
+    tenant = target_links.is_tenant_account(r)
     sets, vals = [], []
-    if a.server_id is not None:
-        _server_or_404(a.server_id)
+    if tenant and a.password:
+        raise HTTPException(422, "a mailbox of a tenant has no password: the tenant connection holds the credentials")
+    if tenant and a.login is not None and a.login.strip().lower() not in (
+            "", (r["login"] or "").lower(), r["email"].lower(), (a.email or "").strip().lower()):
+        raise HTTPException(422, "a mailbox of a tenant has no login: the tenant connection holds the credentials")
+    if a.server_id is not None and a.server_id != r["server_id"]:
+        if _server_or_404(a.server_id)["connection_id"] is not None:
+            raise HTTPException(422, "a mailbox cannot be moved into a tenant: create it there")
+        if target_links.is_tenant_server(r["server_id"]):
+            raise HTTPException(422, "this mailbox was created for a tenant: it cannot move to a server")
         sets.append("server_id=?"); vals.append(a.server_id)
+    email = r["email"]
     if a.email is not None:
         if not csvimport.EMAIL_RE.match(a.email.strip()):
             raise HTTPException(422, "invalid email address")
-        sets.append("email=?"); vals.append(a.email.strip())
-    if a.login is not None:
+        email = a.email.strip()
+        sets.append("email=?"); vals.append(email)
+    linked = r["target_connection_id"] is not None and bool(r["target_kind"])
+    new_target = None  # linked: the target config after the rename (None: unchanged)
+    if linked and email != r["email"]:
+        cfg = db.jload(r["target_config"], {}) or {}
+        if str(cfg.get("mailbox") or "").strip().lower() == r["email"].lower():
+            new_target = {**cfg, "mailbox": email}
+            target_links.check_free(r["target_connection_id"], email, aid)
+            sets.append("target_config=?"); vals.append(db.jdump(new_target))
+    if a.login is not None and not tenant:
         sets.append("login=?"); vals.append(a.login.strip())
     if a.password:
         sets.append("password_enc=?"); vals.append(encrypt(a.password))
@@ -393,24 +464,34 @@ def update_account(aid: int, a: AccountUpdate):
     if "pst_id" in a.model_fields_set:
         if a.pst_id is not None and not repo.get_pst(a.pst_id):
             raise HTTPException(404, "unknown PST")
+        if a.pst_id != r["pst_id"] and _job_active(aid):
+            raise HTTPException(409, "a job is active for this mailbox: its file cannot change now")
         sets.append("pst_id=?"); vals.append(a.pst_id)
-    target_changed = ((a.server_id is not None and a.server_id != r["server_id"])
-                      or (a.email is not None and a.email.strip() != r["email"])
-                      or (a.login is not None and a.login.strip() != (r["login"] or "")))
+    if linked:  # the target is the tenant mailbox: the address of the account says nothing of it
+        after = target_links.identity(r["target_kind"], {**wiring.target_config(r), **(new_target or {})})
+        target_changed = after != target_links.identity_of(r)
+    else:
+        target_changed = ((a.server_id is not None and a.server_id != r["server_id"])
+                          or email != r["email"]
+                          or (a.login is not None and a.login.strip() != (r["login"] or "")))
     if target_changed and "status='new'" not in sets:
         sets.append("status='new'")
     if sets:
         try:
-            db.ex(f"UPDATE accounts SET {', '.join(sets)} WHERE id=?", (*vals, aid))
-            if target_changed:  # new target: everything must be re-sent
-                db.ex("DELETE FROM items WHERE account_id=?", (aid,))
-                planning.forget_cursors(aid)
-            if "pst_id" in a.model_fields_set:
-                sync_files_source(aid)
-        except Exception as e:
-            if "UNIQUE" in str(e):
-                raise HTTPException(409, "this mailbox already exists on this server")
+            with db.tx():
+                db.ex(f"UPDATE accounts SET {', '.join(sets)} WHERE id=?", (*vals, aid))
+                if target_changed:  # new target: everything must be re-sent
+                    target_links.forget_items(aid)
+        except sqlite3.IntegrityError as e:
+            if target_links.is_unique_error(e):
+                dup = db.q1("SELECT id, pst_id FROM accounts WHERE server_id=? AND email=? AND id<>?",
+                            (a.server_id or r["server_id"], email, aid))
+                if dup is None and linked:
+                    dup = target_links.mailbox_owner(r["target_connection_id"], email, aid)
+                raise target_links.exists_error(dup, "in this tenant" if tenant else "on this server") from e
             raise
+        if "pst_id" in a.model_fields_set:
+            sync_files_source(aid)
     return repo.get_account(r["id"])
 
 
@@ -425,16 +506,50 @@ def delete_account(aid: int):
 
 @app.put("/api/accounts/{aid:int}/pst")
 def set_account_pst(aid: int, body: dict = Body(...)):
-    _account_or_404(aid)
+    """Another file for the mailbox. What was written from the previous one stays known (items are kept per file):
+    pointing back to it resumes without duplicates."""
+    r = _account_or_404(aid)
     pid = body.get("pst_id")
     if pid is not None and not repo.get_pst(int(pid)):
         raise HTTPException(404, "unknown PST")
+    if pid != r["pst_id"] and _job_active(aid):
+        raise HTTPException(409, "a job is active for this mailbox: its file cannot change now")
     db.ex("UPDATE accounts SET pst_id=? WHERE id=?", (pid, aid))
     sync_files_source(aid)
     return repo.get_account(aid)
 
 
+def _test_tenant_target(r) -> dict:
+    """A mailbox written to a tenant, without a password of its own: its test is that of the tenant mailbox (reached;
+    not writable, Mail.ReadWrite missing: a warning)."""
+    from ..connectors.base import MAIL, ConnectorError
+    try:
+        srv = db.q1("SELECT * FROM servers WHERE id=?", (r["server_id"],))
+        target = wiring.targets_of_account(r, srv).get(MAIL)
+        if target is None:
+            raise ConnectorError("the destination takes no mail", ConnectorError.CONFIG)
+        session = target.session()
+        try:
+            session.connect()
+            check = getattr(session, "write_problem", None)
+            problem = check(MAIL) if check is not None else None
+        finally:
+            session.close()
+        # read only (no Mail.ReadWrite): a warning, fill missing can still compare; a run that writes is refused
+        res = {"target": {"ok": True, "warning": True, "msg": problem} if problem else
+               {"ok": True, "msg": "connection successful"}}
+        status = "ok"
+    except ConnectorError as e:
+        res = {"target": {"ok": False, "msg": str(e)}}
+        status = "auth_failed" if e.kind == ConnectorError.AUTH else "error"
+    db.ex("UPDATE accounts SET status=?, last_test=?, last_test_result=? WHERE id=?",
+          (status, time.time(), db.jdump(res), r["id"]))
+    return res
+
+
 def test_account_row(r) -> dict:
+    if r["target_connection_id"] is not None or target_links.is_tenant_server(r["server_id"]):
+        return _test_tenant_target(r)  # the tenant mailbox: the password of the account, if any, is not used
     srv = db.q1("SELECT * FROM servers WHERE id=?", (r["server_id"],))
     login_name = r["login"] or r["email"]
     try:
@@ -495,12 +610,23 @@ def compute_account_size(aid: int):
 
 
 @app.post("/api/accounts/import-csv")
-async def import_csv(file: UploadFile = File(...), server_id: int = Form(...)):
-    _server_or_404(server_id)
+async def import_csv(file: UploadFile = File(...), server_id: int | None = Form(None),
+                     connection_id: int | None = Form(None)):
+    """`connection_id` instead of `server_id`: the mailboxes go to that tenant (no password column needed)."""
+    conn = None
+    if connection_id is not None:
+        conn = target_links.connection_row(connection_id)
+        target_links.target_role(conn)
+    elif server_id is None:
+        raise HTTPException(422, "'server_id' is required")
+    elif _server_or_404(server_id)["connection_id"] is not None:
+        raise HTTPException(422, "give connection_id to import mailboxes into a tenant")
     data = await file.read(5 * 1024 * 1024 + 1)
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(413, "CSV file too large (5 MB max)")
-    rows, errors, _extended = csvimport.parse_ext(data)
+    rows, errors, _extended = csvimport.parse_ext(data, need_password=conn is None)
+    if conn is not None:
+        return csvaccounts.apply(None, rows, errors, conn)
     return csvaccounts.apply(server_id, rows, errors)
 
 
@@ -613,6 +739,9 @@ class RunIn(BaseModel):
     allow_empty_folders: list[Annotated[str, Field(max_length=1024)]] = Field(default_factory=list, max_length=1000)
     # mode "fill" only (docs/fill-missing.md): dry_run (the default) compares and writes nothing
     fill: FillIn | None = None
+    # mode "fill" only: compare (and write from) this uploaded file instead of the source of each mailbox; the mailbox
+    # keeps its own file (a PST and an OST of the same person, see docs/fill-missing.md)
+    pst_id: int | None = None
 
 
 @app.post("/api/runs")
@@ -627,10 +756,12 @@ def create_runs(body: RunIn, request: Request):
         if not body.dry_run:
             via = getattr(request.state, "via", "session")
             who = f"token {getattr(request.state, 'token_prefix', '?')}" if via == "token" else "session"
-            log.warning("AUDIT fill missing requested: accounts=%s %s via=%s from=%s", list(body.account_ids),
-                        " ".join(f"{k}={v}" for k, v in opts.view().items()), who,
+            log.warning("AUDIT fill missing requested: accounts=%s %s pst_id=%s via=%s from=%s",
+                        list(body.account_ids), " ".join(f"{k}={v}" for k, v in opts.view().items()), body.pst_id, who,
                         request.client.host if request.client else "?")
-        return fill.start(body.account_ids, opts, body.dry_run, body.name, body.priority)
+        if body.pst_id is not None and (why := fill.file_problem(body.pst_id)):
+            raise HTTPException(404 if why == "unknown file" else 422, why)
+        return fill.start(body.account_ids, opts, body.dry_run, body.name, body.priority, body.pst_id)
     if body.mode == "mirror":
         from . import mirror
         opts = mirror.Options(body.max_delete_percent, body.allow_large_delete, body.min_delete_count,
@@ -735,8 +866,8 @@ def _requeue(jid: int, mode: str) -> dict:
     if db.q1("SELECT id FROM jobs WHERE account_id=? AND id<>? AND status IN ('queued','running','paused','stopping')",
              (r["account_id"], jid)):
         raise HTTPException(409, "another job is active for this mailbox")
-    db.ex("UPDATE jobs SET status='queued', mode=?, error=NULL, finished_at=NULL, phase='precheck', pause_reason=NULL "
-          "WHERE id=?", (mode, jid))
+    db.ex("UPDATE jobs SET status='queued', mode=?, error=NULL, finished_at=NULL, phase='precheck', pause_reason=NULL, "
+          "target_key=? WHERE id=?", (mode, runs.target_key(r["account_id"]), jid))
     crash.reset_crashes(jid)  # new rerun: "retry errors" retries the "libpff crash" items once
     repo.log(jid, "Rerun (errors only)" if mode == "errors" else "Fill missing again (compared afresh)" if mode == "fill"
              else "Full rerun (already imported items skipped)")

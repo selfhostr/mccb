@@ -23,18 +23,20 @@
 	import CheckList from './CheckList.svelte';
 
 	interface Props {
-		/** Starts the flow: provision or deprovision. Called again on Retry. */
+		/** Starts the flow: provision, deprovision or grant. Called again on Retry. */
 		start: () => Promise<ProvisionFlow>;
 		remove?: boolean;
+		/** Grant write access: the write permissions added to the app created before (no app, no secret created). */
+		grant?: boolean;
 		/** Cancel pressed: the flow is cancelled, the parent decides where to go. */
 		oncancel: () => void;
 		/** Error fallback: the parent shows the manual form. */
 		onmanual?: () => void;
 		onclose: () => void;
 	}
-	let { start, remove = false, oncancel, onmanual, onclose }: Props = $props();
+	let { start, remove = false, grant = false, oncancel, onmanual, onclose }: Props = $props();
 
-	const STEPS: ProvisionStep[] = $derived(remove ? ['signin', 'remove'] : ['signin', 'app', 'consent', 'secret', 'propagation', 'test']);
+	const STEPS: ProvisionStep[] = $derived(remove ? ['signin', 'remove'] : grant ? ['signin', 'consent', 'propagation'] : ['signin', 'app', 'consent', 'secret', 'propagation', 'test']);
 	const WORDS: Record<ProvisionStep, () => string> = {
 		signin: () => m.provision_step_signin(),
 		app: () => m.provision_step_app(),
@@ -48,6 +50,7 @@
 	// The server's error_code, said in the language of the UI; the server's English text stays below as the details.
 	const REASONS: Record<ProvisionErrorCode, () => string> = {
 		not_admin: () => m.provision_error_not_admin(),
+		app_changed: () => m.provision_error_app_changed(),
 		consent_refused: () => m.provision_error_consent_refused(),
 		expired: () => m.provision_expired(),
 		step_refused: () => m.provision_error_step_refused(),
@@ -191,12 +194,12 @@
 				{#if current.error}<p class="m-0 mt-1 font-mono text-xs text-ink-2" data-testid="provision-pending-details">{current.error}</p>{/if}
 			</Notice>
 		{:else}
-			<p class="m-0 font-medium" data-testid="provision-done">{remove ? m.provision_removed() : m.provision_done()}</p>
+			<p class="m-0 font-medium" data-testid="provision-done">{remove ? m.provision_removed() : grant ? m.provision_granted() : m.provision_done()}</p>
 		{/if}
 		{#if current.connection?.last_test_result && !remove}<CheckList result={current.connection.last_test_result} />{/if}
 		<div class="flex flex-wrap justify-end gap-2">
 			{#if pending}<Button icon={FlaskConical} loading={testing} onclick={testAgain} data-testid="provision-test-again">{m.provision_test_again()}</Button>{/if}
-			{#if !remove && current.connection}
+			{#if !remove && !grant && current.connection}
 				{@const id = current.connection.id}
 				<Button variant="primary" icon={Shuffle} onclick={() => { onclose(); router.go(`/tenants/${id}/migrate`); }} data-testid="provision-migrate">{m.provision_migrate()}</Button>
 			{/if}
