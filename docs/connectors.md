@@ -4,18 +4,20 @@ By the end of this page you will know how a migration route is put together and 
 
 A route is a source and a target. `JobRunner` keeps the state: pause, stop, resume, no duplicates, report and tuning are the same for every route. A connector only reads or writes.
 
-| Kind | Source | Target | Items |
-|---|---|---|---|
-| `pst` | yes | | mail, calendar, contacts |
-| `imap` | yes | yes | mail |
-| `imap_oauth2` | yes | yes | mail |
-| `caldav` | yes | yes | calendar, tasks |
-| `carddav` | yes | yes | contacts |
-| `exchange_ews` | yes | yes | mail, calendar, contacts, tasks |
-| `m365_graph` | yes | yes | mail, calendar, contacts, tasks |
-| `jmap` | yes | yes | mail, contacts |
-| `google` | yes | | mail, calendar, contacts |
-| `files` | yes | | mail, calendar, contacts |
+| Kind | Source | Target | Items | Fill missing (target `index`) |
+|---|---|---|---|---|
+| `pst` | yes | | mail, calendar, contacts | |
+| `imap` | yes | yes | mail | yes |
+| `imap_oauth2` | yes | yes | mail | yes |
+| `caldav` | yes | yes | calendar, tasks | calendar |
+| `carddav` | yes | yes | contacts | yes |
+| `exchange_ews` | yes | yes | mail, calendar, contacts, tasks | mail, calendar, contacts |
+| `m365_graph` | yes | yes | mail, calendar, contacts, tasks | mail, calendar, contacts |
+| `jmap` | yes | yes | mail, contacts | mail, contacts |
+| `google` | yes | | mail, calendar, contacts | |
+| `files` | yes | | mail, calendar, contacts | |
+
+Every source can be compared by [fill missing](fill-missing.md); the target must declare `index`.
 
 The Exchange connectors have been tested against simulated servers, not real Exchange: see [Exchange](exchange.md). `jmap`, `google` and `files` are described in [Protocols and file formats](protocols.md).
 
@@ -99,6 +101,17 @@ A target declares what it can do, and the mirror only uses what is declared:
 The mirror deletes through `delete_many` (100 refs at most per call; the default loops on `delete`): it answers `{ref: mode}` for those done, a missing ref failed. `delete` gets the import id (mail) or resource name the item must still carry, and refuses with `rejected` when it can check and it differs. The mirror calls `inventory` and then the writes on the same session.
 
 `ref` is always a `RemoteItem.ref` that `inventory` returned for an item of the `items` table: a target method is never called on anything else. `IMAP` and `CalDAV`/`CardDAV` implement all of it; `tests/server/connector_fakes.py` has the in-memory version.
+
+## Fill missing
+
+[Fill missing](fill-missing.md) compares a source with what the target holds, whoever wrote it there, and writes only what is missing. A target declares `CAP_INDEX` when it can list what it holds:
+
+| Method | Contract |
+|---|---|
+| `index_folders(kind)` | Every folder (mail) or collection (calendar, contacts) of that kind, trash and junk included, as names `index()` accepts. Read only. |
+| `index(folder, kind)` | `[IndexEntry]` of EVERY item of the folder, not only mccb's, from header-level fields: mail by Message-ID, Date, From, Subject and `X-PST-Import-Id`; events by UID, SUMMARY and DTSTART; contacts by UID, FN and e-mail addresses. No body is downloaded, nothing is marked read. A folder that does not exist answers `[]`. |
+
+Build the entries with the helpers of `app/server/fillmatch.py` (`entry_from_header`, `mail_entry`, `entry_from_event`, `entry_from_contact`, `entry_from_object`): they normalise every field the same way for the source and the target. A source may answer `header_fields(folder, items)` with the header lines of its mails, read without their bodies (IMAP does); otherwise the runner reads each item with `fetch()`. A fill dry run reaches the target through a wrapper that only lets reads through.
 
 ## Secrets
 
