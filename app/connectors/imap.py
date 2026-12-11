@@ -14,10 +14,12 @@ from typing import Iterator
 from ..server.imap import (SPECIAL_FLAGS, SPECIAL_NAMES, ImapConn, ImapError, ImapParams, Mailbox, _text, find_special,
                            namespaces, parse_list, personal_prefix, quote, uid_sets, utf7_decode, wrap_exc)
 from . import oauth, registry
-from .base import (CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INTERNAL_DATE, CAP_INVENTORY, CAP_MIRROR,
+from .base import (CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INDEX, CAP_INTERNAL_DATE, CAP_INVENTORY,
+                   CAP_MIRROR,
                    CAP_MOVE, CAP_PARALLEL, CAP_QUOTA, CAP_READBACK, CAP_SET_FLAGS, DELETE_SOFT, DELETE_TRASH,
                    IMPORT_HEADER, MAIL, MIRROR_DELETED_FLAG, Changes, ConnectorError, FetchedItem, FolderPlan, Listing,
-                   MailboxSize, OutgoingItem, RemoteItem, Source, SourceFolder, SourceItem, Target, TargetSession, subject_of)
+                   IndexEntry, MailboxSize, OutgoingItem, RemoteItem, Source, SourceFolder, SourceItem, Target, TargetSession,
+                   subject_of)
 
 SIZE_CHUNK = 5000  # messages per FETCH (RFC822.SIZE FLAGS) of mailbox_size: the deadline is checked between them
 SIZE_RE = re.compile(rb"RFC822\.SIZE\s+(\d+)", re.I)
@@ -505,6 +507,15 @@ class ImapSource(Source):
                     out[wanted[u]] = u in found
         return out
 
+    def header_fields(self, folder: SourceFolder, items: list[SourceItem]) -> dict[str, bytes] | None:
+        """Fill missing: the header lines it compares, by UID FETCH of BODY.PEEK[HEADER.FIELDS] (EXAMINE)."""
+        from ..server.fillmatch import MAIL_FIELDS
+        with _guard():
+            cur = self._select(folder)
+            by_uid = {str(it.ref[1]): it.key for it in items if it.ref and (not it.ref[0] or it.ref[0] == cur)}
+            got = self._c().fetch_headers(folder.ref, list(by_uid), MAIL_FIELDS)
+        return {by_uid[u]: head for u, (_flags, head) in got.items() if u in by_uid}
+
     def fetch(self, folder: SourceFolder, item: SourceItem, import_id: str) -> FetchedItem | None:
         uv, uid = item.ref
         with _guard():
@@ -633,6 +644,27 @@ class ImapSession(TargetSession):
                         out.setdefault(f"<{bare}>", []).append(RemoteItem(uid, keep_flags(flags)))
         return out
 
+    # ---- fill missing: every message of every folder, header fields only (EXAMINE, BODY.PEEK)
+    def index_folders(self, kind: str) -> list[str]:
+        with _guard():
+            self._listed = [b.name for b in self.conn.list()
+                            if not {f.lower() for f in b.flags} & {"\\noselect", "\\nonexistent"}]
+        return list(self._listed)
+
+    def index(self, folder: str, kind: str) -> list[IndexEntry]:
+        """Messages flagged \\Deleted are not counted (deleted already)."""
+        from ..server.fillmatch import MAIL_FIELDS, entry_from_header
+        with _guard():
+            listed = getattr(self, "_listed", None)
+            if listed is None or folder not in listed:
+                listed = self._listed = [b.name for b in self.conn.list()]
+            if folder.upper() != "INBOX" and folder not in listed:
+                return []  # not created yet (scope folder): nothing there
+            uids = self.conn.uids(folder, readonly=True)
+            got = self.conn.fetch_headers(folder, uids, MAIL_FIELDS)
+        return [entry_from_header(folder, head) for _uid, (flags, head) in got.items()
+                if "\\deleted" not in {f.lower() for f in flags}]
+
     def _trash(self) -> str | None:
         if getattr(self, "_trash_name", 0) == 0:
             with _guard():
@@ -691,7 +723,7 @@ class ImapSession(TargetSession):
 
 class ImapTarget(Target):
     capabilities = frozenset({CAP_FOLDERS, CAP_FLAGS, CAP_INTERNAL_DATE, CAP_QUOTA, CAP_PARALLEL, CAP_READBACK,
-                              CAP_INVENTORY, CAP_DELETE, CAP_SET_FLAGS, CAP_MOVE})
+                              CAP_INVENTORY, CAP_DELETE, CAP_SET_FLAGS, CAP_MOVE, CAP_INDEX})
     make_params = staticmethod(params_of)
 
     def __init__(self, config: dict, secrets: dict, ctx: dict | None = None):

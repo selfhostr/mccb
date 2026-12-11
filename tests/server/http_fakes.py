@@ -67,6 +67,23 @@ def basic_ok(req, user="me", password="pw") -> bool:
 
 
 # ------------------------------------------------------------------ JMAP
+def _jmap_header_fields(raw: bytes) -> dict:
+    """subject, from and sentAt as RFC 8621 gives them (decoded, parsed)."""
+    from email import policy
+    from email.parser import BytesHeaderParser
+    from email.utils import getaddresses, parsedate_to_datetime
+    msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
+    out: dict = {"subject": str(msg["Subject"]) if msg["Subject"] is not None else None, "from": None, "sentAt": None}
+    if msg["From"]:
+        out["from"] = [{"name": n or None, "email": a} for n, a in getaddresses([str(msg["From"])])]
+    if msg["Date"]:
+        try:
+            out["sentAt"] = parsedate_to_datetime(str(msg["Date"])).isoformat()
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 class JmapServer:
     """Account A1 with mail and contacts. Knobs: `no_header_filter`, `cannot_calculate`, `over_quota`, `other_host`."""
 
@@ -126,7 +143,8 @@ class JmapServer:
         mid = re.search(rb"(?im)^Message-ID:\s*(.+)$", raw)
         self.emails[eid] = {"id": eid, "blobId": blob, "mailboxIds": {b: True for b in boxes}, "keywords": keywords or {},
                             "size": len(raw), "receivedAt": received,
-                            "messageId": [mid.group(1).decode().strip()] if mid else None}
+                            "messageId": [mid.group(1).decode().strip()] if mid else None,
+                            **_jmap_header_fields(raw)}
         self.state += 1
         self.log.append((self.state, "created", eid))
         return eid
