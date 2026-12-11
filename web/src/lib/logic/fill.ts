@@ -2,10 +2,13 @@
  * Fill missing (docs/fill-missing.md): the request of the dialog, and the reading of what a fill job found. Pure
  * functions, no API call: the dialog and the job panel use them, the unit tests check them.
  */
-import type { FillCounters, FillInto, FillKind, FillOptionsInput, FillReason, FillScope, FillState, Job, JobPhase, RunInput } from '../api/types.ts';
+import type { FillCounters, FillInto, FillItemStatus, FillKind, FillOptionsInput, FillReason, FillScope, FillState, Job, JobPhase, RunInput } from '../api/types.ts';
 
 export const FILL_KINDS: readonly FillKind[] = ['mail', 'calendar', 'contacts'];
-export const FILL_REASONS: readonly FillReason[] = ['migrated', 'import_id', 'message_id', 'headers', 'uid', 'content'];
+export const FILL_REASONS: readonly FillReason[] = ['migrated', 'import_id', 'message_id', 'uid', 'resource', 'headers', 'content'];
+/** Found present without an id both sides share: listed apart, for a check by eye. */
+export const WEAK_STATUSES: readonly FillItemStatus[] = ['present_by_headers', 'present_by_content'];
+export type FillView = 'missing' | 'weak';
 /** The steps of a fill job, in order. A dry run stops after the comparison. */
 export const FILL_PHASES_DRY: readonly JobPhase[] = ['precheck', 'index', 'compare'];
 export const FILL_PHASES_APPLY: readonly JobPhase[] = ['precheck', 'index', 'compare', 'mail', 'calendar', 'contacts', 'verify'];
@@ -77,7 +80,8 @@ export interface FillRow extends FillCounters {
 	kind: FillKind;
 }
 
-const zero = (): FillCounters => ({ source: 0, present: 0, missing: 0, filtered: 0, unreadable: 0, written: 0, errors: 0, by: {} });
+const zero = (): FillCounters => ({ source: 0, present: 0, missing: 0, filtered: 0, skipped: 0, unreadable: 0, written: 0, errors: 0, present_at_write: 0, by: {} });
+const SUMMED = ['source', 'present', 'missing', 'filtered', 'skipped', 'unreadable', 'written', 'errors', 'present_at_write'] as const;
 
 /** One row per kind the job compared, in a stable order. */
 export function fillRows(state: FillState | null | undefined): FillRow[] {
@@ -88,7 +92,7 @@ export function fillRows(state: FillState | null | undefined): FillRow[] {
 export function fillTotals(state: FillState | null | undefined): FillCounters {
 	const t = zero();
 	for (const row of fillRows(state)) {
-		for (const key of ['source', 'present', 'missing', 'filtered', 'unreadable', 'written', 'errors'] as const) t[key] += row[key] ?? 0;
+		for (const key of SUMMED) t[key] = (t[key] ?? 0) + (row[key] ?? 0);
 		for (const [reason, n] of Object.entries(row.by ?? {})) t.by[reason] = (t.by[reason] ?? 0) + (n ?? 0);
 	}
 	return t;
@@ -114,6 +118,7 @@ export function fillFolders(state: FillState | null | undefined) {
 export function canApplyFill(job: Pick<Job, 'mode' | 'status' | 'fill'> | null | undefined): boolean {
 	if (!job || job.mode !== 'fill' || !job.fill?.dry_run) return false;
 	if (job.status !== 'done' && job.status !== 'done_with_errors') return false;
+	if (job.fill.incomplete?.length) return false; // an apply refuses while a destination folder cannot be listed
 	return fillTotals(job.fill).missing > 0;
 }
 
@@ -124,8 +129,15 @@ export function recoveredFolderOf(state: FillState | null | undefined): string |
 
 export const csvHref = (jobId: number) => `/api/jobs/${jobId}/missing.csv`;
 
-export function missingQuery(offset: number, kind?: FillKind | '', limit = MISSING_PAGE): string {
+/** The destination folders a dry run could not list, empty when the comparison is complete. */
+export function incompleteFolders(state: FillState | null | undefined): string[] {
+	return (state?.incomplete ?? []).map((x) => x.folder);
+}
+
+/** `view`: the items to add (and what became of them), or those found present only by a weaker rule. */
+export function missingQuery(offset: number, kind?: FillKind | '', limit = MISSING_PAGE, view: FillView = 'missing'): string {
 	const q = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });
 	if (kind) q.set('kind', kind);
+	q.set('weak', view === 'weak' ? 'true' : 'false');
 	return q.toString();
 }

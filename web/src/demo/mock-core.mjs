@@ -1258,8 +1258,10 @@ export async function handle(req) {
 				const status = url.searchParams.get('status');
 				const offset = Number(url.searchParams.get('offset') ?? 0);
 				const limit = Number(url.searchParams.get('limit') ?? 200);
-				const list = items.filter((i) => (!kind || i.kind === kind) && (!status || i.status === status));
-				return send(200, { total: list.length, items: list.slice(offset, offset + limit) });
+				const weak = url.searchParams.get('weak');
+				const isWeak = (i) => i.status === 'present_by_headers' || i.status === 'present_by_content';
+				const list = items.filter((i) => (!kind || i.kind === kind) && (!status || i.status === status) && (weak === null || isWeak(i) === (weak === 'true')));
+				return send(200, { total: list.length, items: list.slice(offset, offset + limit), incomplete: job.fill?.incomplete ?? [] });
 			}
 			if (action === 'missing.csv') {
 				const lines = ['kind,folder,target_folder,date_utc,from,subject,status,error', ...items.map((i) => [i.kind, i.folder, i.target, i.date ? new Date(i.date * 1000).toISOString().slice(0, 19).replace('T', ' ') : '', i.sender ?? '', i.subject ?? '', i.status, ''].join(','))];

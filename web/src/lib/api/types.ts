@@ -950,7 +950,7 @@ export interface LinkResponse {
 export type FillScope = 'mailbox' | 'folder';
 export type FillInto = 'original' | 'recovered';
 export type FillKind = 'mail' | 'calendar' | 'contacts';
-export type FillReason = 'import_id' | 'message_id' | 'headers' | 'uid' | 'content' | 'migrated';
+export type FillReason = 'import_id' | 'message_id' | 'headers' | 'uid' | 'content' | 'migrated' | 'resource';
 
 /** The `fill` of POST /runs with mode "fill". Dates are YYYY-MM-DD (UTC midnight). */
 export interface FillOptionsInput {
@@ -976,9 +976,13 @@ export interface FillCounters {
 	present: number;
 	missing: number;
 	filtered: number;
+	/** Given up by an earlier run (a crash of the source library, too large...): not compared, not a source problem. */
+	skipped?: number;
 	unreadable: number;
 	written: number;
 	errors: number;
+	/** Apply: a resource of its name found on the destination when written (DAV), left as it was. */
+	present_at_write?: number;
 	by: Partial<Record<FillReason | (string & {}), number>>;
 }
 
@@ -990,7 +994,15 @@ export interface FillFolder {
 	present: number;
 	missing: number;
 	filtered: number;
+	skipped?: number;
 	unreadable: number;
+}
+
+/** A destination folder a fill job could not list: what it holds is not counted. */
+export interface FillIncomplete {
+	kind: FillKind;
+	folder: string;
+	error: string;
 }
 
 /** Job.fill: the options of a fill job and what its comparison found (filled in as the job runs). */
@@ -1000,6 +1012,8 @@ export interface FillState {
 	kinds?: Partial<Record<FillKind, FillCounters>>;
 	folders?: FillFolder[];
 	notes?: string[];
+	/** Destination folders that could not be listed: the comparison is incomplete (a dry run), an apply refuses. */
+	incomplete?: FillIncomplete[];
 	target_folders?: Partial<Record<FillKind, { folders: number; items: number }>>;
 	started_at?: number | null;
 	finished_at?: number | null;
@@ -1022,7 +1036,7 @@ export interface FillRun {
 	jobs: Job[];
 }
 
-export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped';
+export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content';
 
 export interface FillItem {
 	kind: FillKind;
@@ -1040,4 +1054,5 @@ export interface FillItem {
 export interface FillItems {
 	total: number;
 	items: FillItem[];
+	incomplete?: FillIncomplete[];
 }
