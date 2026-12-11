@@ -38,6 +38,9 @@ export MCCB_URL=https://mccb.example.org MCCB_TOKEN=mccb_xxxxxxxx_...
 | `mccb watch JOB [--logs] [--interval S]` | follow a job until it ends |
 | `mccb plan ID... [--json]` | dry run: counts, sizes, quota, folders to create |
 | `mccb upload FILE [--account ID] [--wait]` | send a PST, resumable |
+| `mccb fill ID... [--apply] [--scope folder] [--before D] [--after D] [--recovered] [--watch]` | [fill missing](fill-missing.md): compare (dry run by default), `--apply` writes the missing items |
+| `mccb missing JOB [--csv]` | the items a fill job found missing |
+| `mccb fill-apply JOB [--watch]` | write the items a fill dry run found missing |
 
 Options before the command: `--url` (or `MCCB_URL`), `--token` (or `MCCB_TOKEN`), `--token-file` (keeps the token out of the process list), `--insecure` (no TLS verification).
 

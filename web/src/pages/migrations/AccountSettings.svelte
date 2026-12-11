@@ -11,6 +11,8 @@
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import Contact from '@lucide/svelte/icons/contact';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
+	import GitCompareArrows from '@lucide/svelte/icons/git-compare-arrows';
+	import ListPlus from '@lucide/svelte/icons/list-plus';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Mail from '@lucide/svelte/icons/mail';
 	import Play from '@lucide/svelte/icons/play';
@@ -24,13 +26,16 @@
 	import { fmtBytes } from '../../lib/format.ts';
 	import { currentResult, importPlan, isActive, testPassed } from '../../lib/logic/accounts.ts';
 	import { endpointSummary, hasCustomSource, PST_KIND } from '../../lib/logic/connector.ts';
+	import { sourceGaps } from '../../lib/logic/sourceDav.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
 	import { data } from '../../lib/stores/data.svelte.ts';
 	import Button from '../../lib/ui/Button.svelte';
 	import Field from '../../lib/ui/Field.svelte';
+	import SettingRow from '../../lib/ui/SettingRow.svelte';
 	import { toast } from '../../lib/ui/toast.svelte.ts';
 	import NoDavNotice from './NoDavNotice.svelte';
+	import SourceGapNotice from './SourceGapNotice.svelte';
 	import ConnectionCell, { sourceProbes, sourceTestable, testSource } from './ConnectionCell.svelte';
 
 	const UPLOAD_VALUE = '__upload';
@@ -45,9 +50,14 @@
 		onroute: (account: Account) => void;
 		onedit: (account: Account) => void;
 		onstart: (account: Account) => void;
+		onmirror: (id: number) => void;
+		/** Opens fill missing for this mailbox (compare with the destination, add what it lacks). */
+		onfill: (id: number) => void;
+		/** Inside a job's panel, whose own actions already offer the mirror resync. */
+		inJob?: boolean;
 	}
 
-	let { id, ondetails, onupload, onroute, onedit, onstart }: Props = $props();
+	let { id, ondetails, onupload, onroute, onedit, onstart, onmirror, onfill, inJob = false }: Props = $props();
 
 	let last: Account | undefined;
 	const account = $derived.by(() => (last = data.accounts.get(id) ?? last) as Account);
@@ -92,6 +102,8 @@
 	const running = $derived(isActive(job));
 	const plan = $derived(importPlan([account], (accountId) => data.jobs.get(accountId), (fileId) => data.psts.get(fileId), data.davEnabled));
 	const noDavServer = $derived(plan.noDav.length ? data.servers.find((s) => s.id === account.server_id) : undefined);
+	// Calendars or contacts asked for that the source cannot bring (an IMAP source reads the DAV of its saved server).
+	const srcGaps = $derived(sourceGaps([account], (a, k) => a.options[k], (sid) => data.servers.find((s) => s.id === sid)));
 	const sourceReady = $derived(!plan.noPst.length && picked == null);
 	const sourceRefused = $derived(sourceProbe?.state === 'done' && !sourceProbe.ok);
 	const result = $derived(currentResult(account));
@@ -270,7 +282,26 @@
 			{/each}
 		</div>
 		{#if noDavServer}<NoDavNotice server={noDavServer} />{/if}
+		{#if srcGaps.length}<SourceGapNotice groups={srcGaps} />{/if}
 	</section>
+
+	<section class="flex flex-col gap-2" data-testid="step-mirror">
+		<div class="rounded-card border border-line-strong bg-surface">
+			<SettingRow label={m.migrations_mirror_label()} help={m.migrations_mirror_help()}>
+				<span class="check"><input class="switch" type="checkbox" checked={account.options.mirror === true} aria-label={m.migrations_mirror_toggle({ email })} onchange={(e) => data.setOption(id, 'mirror', e.currentTarget.checked)} data-testid="account-mirror" /></span>
+			</SettingRow>
+		</div>
+		{#if account.options.mirror && !running && !inJob}
+			<div><Button icon={GitCompareArrows} onclick={() => onmirror(id)} data-testid="account-mirror-resync">{m.migrations_mirror_resync()}</Button></div>
+		{/if}
+	</section>
+
+	{#if !running && !inJob}
+		<section class="flex flex-col gap-2" data-testid="step-fill">
+			<p class="m-0 text-xs text-ink-2">{m.migrations_fill_hint()}</p>
+			<div><Button icon={ListPlus} onclick={() => onfill(id)} data-testid="account-fill">{m.migrations_fill_action()}</Button></div>
+		</section>
+	{/if}
 
 	{#if !running}
 		<div class="flex flex-col gap-2 border-t border-line pt-4" data-testid="step-start">
