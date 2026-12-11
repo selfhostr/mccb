@@ -31,6 +31,16 @@ Details that matter:
 
 By default an item counts as present wherever it is in the mailbox: a mail the user moved to another folder after the migration, or deleted to Deleted Items, is not added back. With **same folder only**, only the folder the item maps to counts.
 
+## Into a Microsoft 365 mailbox
+
+The usual case: the mailbox is in Exchange Online, the user's old PST or OST is uploaded to mccb.
+
+1. **Register the tenant once, with write access.** In **Settings**, **Servers**, add the Microsoft 365 tenant, choose **Read and write** under **Use** and press **Connect with Microsoft**. A tenant already connected read only: **Grant write access** in its menu. See [Migrate into a Microsoft 365 tenant](exchange.md#migrate-into-a-microsoft-365-tenant).
+2. **Create the mailbox.** On **Files**, on the PST or OST, **Migrate to**, pick the tenant under **Destination** and type the address of the mailbox in the tenant. No password: the tenant holds the credentials. The panel of the mailbox says `Destination: tenant <name>, mailbox <address>`.
+3. **Compare, then add**, as below. Do not press **Start**: a normal migration would copy what the other tool already copied.
+
+The comparison only reads the mailbox: a tenant without write access can be compared. Adding the items needs `Mail.ReadWrite` (and `Calendars.ReadWrite`, `Contacts.ReadWrite` for those kinds): without it the job stops before writing anything and names the missing permission. Mail is written with `import_mode` `import_mime`, which keeps it a normal message; if Exchange refuses it, set **Mail import** to `draft` in **Source and destination** of the mailbox (see [Exchange](exchange.md#mail-into-exchange-online-choose-the-path)).
+
 ## Compare first
 
 1. On **Migrations**, select the mailbox (its source and target set as for a migration) and choose **Fill missing**.

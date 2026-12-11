@@ -14,7 +14,8 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   `tuning:'auto'|'manual',builders:int|null}` (manual: `workers` IMAP connections, `builders` builder processes, null =
   machine default; `tuning` omitted on creation = `manual` if `workers` is not 2 or 4 (earlier defaults) else `auto`, omitted on update = unchanged)
   (`caldav_url`/`carddav_url`: empty = `.well-known` auto-discovery, otherwise a template with `{email}`, `{user}`, `{domain}`)
-- Mailboxes (`account` in the API): `GET /api/accounts?server_id=`, `POST /api/accounts {server_id,email,password,login?}`,
+- Mailboxes (`account` in the API): `GET /api/accounts?server_id=`, `POST /api/accounts {server_id,email,password,login?}`
+  (or `{target_connection_id,email,target_config?}` for a mailbox of a tenant, see "A tenant as destination" below),
   `PUT/DELETE /api/accounts/{id}`, `POST /api/accounts/{id}/test` → `{imap:{ok,msg,quota},caldav:{ok,msg},carddav:{ok,msg}}`,
   `POST /api/accounts/import-csv` (multipart file + server_id; columns `email;password[;login]`, `,` or `;`, optional header)
   → `{created,updated,errors:[{line,msg}]}` ; `GET /api/accounts/csv-template`.
@@ -106,14 +107,48 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   An account linked to another mailbox of the tenant is refused. `manual: true` (a destination chosen by hand): the other
   accounts of the server linked to that mailbox go back to their own source (refused while one has an active job).
   `PUT /api/accounts/{id}/source {}` undoes a link (back to automatic).
-  Connection gains `provisioned:{app_object_id,sp_object_id,created_at}|null` (set when made by Connect with Microsoft, not secret).
+  Connection gains `provisioned:{app_object_id,sp_object_id,created_at,access:'read'|'write',roles:[...]}|null` (set when made by
+  Connect with Microsoft, not secret), `targets` (accounts writing to it) and `can_target` (its kind can be a destination).
+- A tenant as destination (a connection whose kind writes and has `connection` fields, today `m365_graph`):
+  `PUT /api/accounts/{id}/target {connection_id,kind?,config}` writes the account's items to the tenant: `config` carries
+  the mailbox fields of the target only (`mailbox`, default the address of the account, `import_mode`, `root_folder`,
+  `time_zone`, `send_invitations`); a connection field in it is **422**, so are `secrets` (those of the connection serve), a
+  `kind` other than the connection's, and a connection that cannot be a destination (a shared server). A `PUT` without
+  `connection_id` drops the link. The account's target gains `connection:{id,name,kind}|null`, `has_secret` is then that of
+  the connection. Another tenant or mailbox forgets the account's items, as any change of target does.
+  `POST /api/accounts {target_connection_id,email,target_config?,options?,pst_id?}` (no `server_id`, no password) creates a
+  mailbox for the tenant: it goes to the internal server of the connection, created on first use, named like it and
+  kept in step with its name. `GET /api/servers` does not list such servers (`?internal=1` does, with `connection_id`
+  set); `PUT/DELETE` on one is **409**. An address is unique per tenant (**409**). Such a mailbox keeps the tenant as its
+  destination: `PUT .../target` to anything else, or moving it to another server, is **422**; no account moves into
+  the internal server either. `POST /api/accounts/import-csv` takes `connection_id` instead of `server_id`: the
+  addresses alone are enough, each new mailbox is linked to the tenant. `POST /api/accounts/{id}/test` of a mailbox written
+  to a tenant answers `{target:{ok,msg}}`. Deleting the connection is **409** while accounts read from it or write to it;
+  its internal server goes with it.
+  Writing needs the write permissions of the tenant. Before writing (a normal run, a final resync, the mirror, applying
+  fill missing) a job reads the application roles of its token: without `Mail.ReadWrite` (calendars: `Calendars.ReadWrite`,
+  contacts: `Contacts.ReadWrite`) it fails before any write, naming the permission; without `Tasks.ReadWrite.All` the tasks
+  are left out with a warning; with `import_mode` `import_mime` and no `Mail-Advanced.ReadWrite.All` the log warns. A dry run
+  of fill missing only reads: no write permission needed. `POST /api/connectors/{kind}/test {role:'target',connection_id,config}`
+  tests a target through the connection (its secret), `ok:false,error_kind:'config'` when `Mail.ReadWrite` is missing.
+  The tenant test (`POST /api/source-connections/{id}/test?target=1`, or without `target` once accounts write to it; the
+  unsaved test takes `target` in its body) adds the checks `mail_write` (required), `calendars_write`, `contacts_write`,
+  `tasks_write` and `mail_import` (optional); every tenant test answers `write:bool|null` (Mail.ReadWrite granted).
 - Connect with Microsoft (device code flow, see [Exchange](exchange.md)): the `m365_graph` entry of `GET /api/connectors`
   gains `provision:bool` (`M365_BOOTSTRAP_CLIENT_ID` not empty).
-  `POST /api/source-connections/provision {cloud?,name?}` (cloud default `global`, name default the organisation's) →
-  201 `{flow_id,user_code,verification_uri,expires_in,interval,message}`: sign in at `verification_uri` with `user_code` as an
-  administrator of the client tenant. mccb then creates the app "mccb migration" with the read-only application permissions,
+  `POST /api/source-connections/provision {cloud?,name?,access?}` (cloud default `global`, name default the organisation's,
+  access `read` (default) or `write`) → 201 `{flow_id,user_code,verification_uri,expires_in,interval,message}`: sign in at
+  `verification_uri` with `user_code` as an administrator of the client tenant. mccb then creates the app "mccb migration"
+  with the read-only application permissions (`access:'write'`: also `Mail.ReadWrite`, `Calendars.ReadWrite`,
+  `Contacts.ReadWrite`, `Tasks.ReadWrite.All`, and `Mail-Advanced.ReadWrite.All` when the tenant offers it),
   grants admin consent, adds a client secret (1 year), waits for propagation (about 3 minutes at most), saves the connection
-  and stores the check as a Test. **409** when turned off, **422** unknown cloud, **502** when the login service refuses.
+  and stores the check as a Test. **409** when turned off, **422** unknown cloud or access, **502** when the login service refuses.
+  `POST /api/source-connections/{id}/grant-write` → same answer: a new sign-in, then the write permissions are added to the
+  application created by Connect with Microsoft and granted (admin consent), the permissions it had kept, nothing granted
+  twice; no second application, same client ID and secret. The flow waits until a new token carries `Mail.ReadWrite`, then
+  stores the check as a Test and sets `provisioned.access` to `write`. Its steps are `signin`, `consent`, `propagation`.
+  **409** for a connection not made by Connect with Microsoft (add the permissions to its application by hand), or turned
+  off; the flow ends with `other_tenant` when the account signed in belongs to another tenant.
   `POST /api/source-connections/{id}/deprovision` → same answer: a new sign-in, then only the application mccb created is
   deleted and `provisioned` cleared (the connection stays; `DELETE` it if wanted). **409** if not provisioned or turned off.
   `GET /api/source-connections/provision/{flow_id}` → `{status:'waiting'|'working'|'done'|'error'|'expired',

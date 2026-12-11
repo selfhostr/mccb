@@ -21,6 +21,10 @@ Import through the UI (**New migration**, then **Import a CSV file**) or `POST /
 - Response: `{created, updated, errors:[{line,msg}]}` (an address already present on that server is
   updated).
 
+## Into a Microsoft 365 tenant
+
+Pick the tenant as the destination in the dialog, or send `connection_id` instead of `server_id`. The tenant holds the credentials: a column of addresses is enough, `password` and `login` are ignored. Each new mailbox is created for the tenant, its destination linked to it with its address as `mailbox` (see [Migrate into a Microsoft 365 tenant](exchange.md#migrate-into-a-microsoft-365-tenant)). An address already there is updated, never created twice. The optional columns below work the same way.
+
 ## Optional columns
 
 With a header line, the file may carry more columns, in any order:
