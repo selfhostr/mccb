@@ -32,9 +32,12 @@
 	import CircleDashed from '@lucide/svelte/icons/circle-dashed';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import Minus from '@lucide/svelte/icons/minus';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AccountStatus, TestResult } from '../../lib/api/types.ts';
+	import { testProbes } from '../../lib/logic/accounts.ts';
+	import { probeLook } from '../../lib/logic/destination.ts';
 	import type { TestPhase } from '../../lib/logic/testrun.ts';
 	import { testLook } from '../../lib/status.ts';
 	import Plate from '../../lib/ui/Plate.svelte';
@@ -53,11 +56,7 @@
 
 	const look = $derived(phase ? testLook(phase) : null);
 
-	const PROTOCOLS = [
-		{ key: 'imap', name: 'IMAP' },
-		{ key: 'caldav', name: 'CalDAV' },
-		{ key: 'carddav', name: 'CardDAV' }
-	] as const;
+	const PROTOCOLS = $derived(result ? testProbes(result, m.migrations_test_tenant()) : []);
 </script>
 
 <span class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -70,10 +69,10 @@
 		{:else if result}
 			<button type="button" class="flex min-h-10 flex-wrap items-center gap-x-2 rounded-plate text-left" aria-label={m.migrations_row_test_details({ email })} data-testid="test-result" {onclick}>
 				{#each PROTOCOLS as protocol (protocol.key)}
-					{@const probe = result[protocol.key]}
-					{@const Icon = !probe ? Minus : probe.ok ? Check : X}
-					<span class={`inline-flex items-center gap-0.5 text-xs font-medium ${!probe ? 'text-ink-3' : probe.ok ? 'text-signal-ink' : 'text-warning-ink'}`}>
-						<Icon size={14} />{protocol.name}
+					{@const look = probeLook(result[protocol.key])}
+					{@const Icon = { none: Minus, ok: Check, warning: TriangleAlert, failed: X }[look]}
+					<span class={`inline-flex items-center gap-0.5 text-xs font-medium ${{ none: 'text-ink-3', ok: 'text-signal-ink', warning: 'text-advisory-ink', failed: 'text-warning-ink' }[look]}`} data-look={look}>
+						<Icon size={14} />{look === 'warning' ? m.migrations_test_with_warning({ name: protocol.name }) : protocol.name}
 					</span>
 				{/each}
 			</button>

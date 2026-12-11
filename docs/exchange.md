@@ -1,6 +1,6 @@
 # Exchange
 
-By the end of this page you will know which connector to use for Exchange, which rights to give it, how to migrate a whole Microsoft 365 tenant, and what does not survive.
+By the end of this page you will know which connector to use for Exchange, which rights to give it, how to migrate a whole Microsoft 365 tenant or migrate into one, and what does not survive.
 
 **These connectors have been tested against simulated servers, not real Exchange.** The tests run the code against fake EWS and Graph servers written from the Microsoft documentation. They prove the logic of the connectors, not that Exchange behaves as documented. Try one mailbox with few items first, and read [What to check on a first real test](#what-to-check-on-a-first-real-test).
 
@@ -18,10 +18,32 @@ A mailbox has one source and one target of its own. The server of the mailbox co
 
 - **Exchange to IMAP, CalDAV and CardDAV on one server:** source `exchange_ews` or `m365_graph`, no target of its own. Mail goes to the IMAP server of the mailbox, calendars and contacts to its DAV addresses if DAV is enabled on the server, tasks to a CalDAV calendar that accepts `VTODO`.
 - **Exchange to a separate CalDAV or CardDAV server:** set the target of the mailbox to `caldav` or `carddav`. It serves its own kinds, the server of the mailbox covers the rest.
-- **To Exchange:** one mccb mailbox per source, as a source reads one protocol. For a mailbox on IMAP and DAV, that is up to three mccb mailboxes with the same Exchange target: source `imap` for mail, `caldav` for calendars and tasks, `carddav` for contacts. `email` is unique per server: create a second server entry if the same address must appear twice.
+- **To Microsoft 365:** register the tenant once and pick it as the destination, see [Migrate into a Microsoft 365 tenant](#migrate-into-a-microsoft-365-tenant). No server entry, nothing typed again per mailbox.
+- **To Exchange:** one mccb mailbox per source, as a source reads one protocol. For a mailbox on IMAP and DAV, that is up to three mccb mailboxes with the same Exchange target: source `imap` for mail, `caldav` for calendars and tasks, `carddav` for contacts. `email` is unique per server (and per tenant): create a second server entry if the same address must appear twice.
 - **Exchange to Exchange:** source and target are both Exchange, every kind goes through.
 
 Tasks have no option of their own: they follow the calendar option of the mailbox.
+
+## Migrate into a Microsoft 365 tenant
+
+The simple path for PST, OST and other files, an IMAP server or any other source going to Exchange Online. The tenant is registered once, with write access, and each mailbox only needs its address: the tenant holds the credentials.
+
+1. **Register the tenant with write access.** In **Settings**, **Servers**, add a Microsoft 365 tenant. Under **Use**, choose **Read and write: migrate from and into this tenant**, then press **Connect with Microsoft** (see [Connect with Microsoft](#connect-with-microsoft)). The application is created with the write permissions of a destination as well.
+   - **A tenant already connected read only:** in its **...** menu, choose **Grant write access**. Sign in again with a Global Administrator: the write permissions are added to the application created before, with admin consent. No second application, the client ID and the secret stay the same.
+   - **A tenant registered by hand:** add the write permissions of the table below to its application, with admin consent, then press **Test**.
+2. **Create the mailboxes.**
+   - **From a file:** on the **Files** page, on the PST, OST or other file, choose **Migrate to**, pick the tenant under **Destination**, and type the address of the mailbox in the tenant. No password.
+   - **From a server or a connector:** **New migration**, pick the source under **From** and the tenant under **To**, then one row per mailbox: what the source needs, and the address of the mailbox in the tenant.
+   - **Many at once:** [import a CSV](import-accounts.md) and pick the tenant as the destination: a column of addresses is enough.
+3. **Check and start.** The panel of the mailbox says `Destination: tenant <name>, mailbox <address>`. **Test** checks that the tenant can be reached and written. A tenant without write access passes with a warning (**Works, with a warning**): fill missing can compare, nothing can be written until **Grant write access**. Start the migration, or use [Fill missing](fill-missing.md) when another tool already copied part of it.
+
+What happens behind it: a mailbox created for a tenant belongs to an internal server of that tenant, named like it and not listed on the Servers page (the **Server** filter of **Migrations** lists the tenant). Its own target is linked to the tenant: it stores the mailbox fields only (`mailbox`, `import_mode`, `root_folder`, `time_zone`, `send_invitations`), edited in **Source and destination** of its panel. The tenant ID, the client ID, the secret and the cloud come from the tenant. It has no password nor login of its own. A tenant mailbox has one mccb mailbox: a second one for the same mailbox (compared without case, whatever its address) is refused, and creating it again from another file offers to use that file for the existing one (see [PST and OST of the same person](fill-missing.md#pst-and-ost-of-the-same-person)). Changing the address of the mailbox changes its tenant mailbox too when it was its address. A mailbox already on a server can also write to a tenant: in **Source and destination**, pick the tenant under **Destination**; reading and writing the same mailbox of the same tenant is refused.
+
+What was written stays known as long as the tenant and the mailbox stay the same: another mail import, time zone or invitation setting changes nothing, and neither does linking an older mailbox with its own `m365_graph` settings to the tenant it already wrote to. Another root folder, once something was written, is asked when it is saved: **Send everything again** under the new root folder, or **Keep history, only new items** (what is there stays, only new items go under it). Two jobs never write the same tenant mailbox at once.
+
+Before anything is written, the job checks the application permissions of the tenant: without `Mail.ReadWrite` it stops before writing and names the permission (calendars and contacts the same with `Calendars.ReadWrite` and `Contacts.ReadWrite`), without `Tasks.ReadWrite.All` the tasks are left out with a warning. Mail is imported with `import_mode` `import_mime` by default, the documented path of a normal message, see [Mail into Exchange Online](#mail-into-exchange-online-choose-the-path). If messages are refused, set **Mail import** to `draft` in **Source and destination**. The tenant cannot be deleted, nor its directory ID changed, while mailboxes write to it.
+
+The configuration of earlier versions still works: a mailbox on a server with its own `m365_graph` target and its own tenant ID, client ID and secret.
 
 ## Exchange on premises (EWS)
 
@@ -60,10 +82,14 @@ App-only: one Entra application and one secret reach every mailbox of the tenant
 
 The quickest way, and the one to try first. In **Settings**, **Servers**, add a Microsoft 365 tenant and press **Connect with Microsoft**.
 
+Choose the **Use** first: **Read only** asks the permissions of a source, **Read and write** those of a destination too (the write permissions of the table below; `Mail-Advanced.ReadWrite.All` only when the tenant offers it).
+
 1. mccb shows a code. Open `microsoft.com/devicelogin`, enter it and sign in with a **Global Administrator** or a **Privileged Role Administrator** of the tenant: granting Microsoft Graph application permissions requires one of these two roles.
 2. Accept the consent screen. It is named **Microsoft Graph Command Line Tools**, the public Microsoft application mccb uses once to sign you in and create the migration application. It is not an mccb application, and mccb keeps no access to it afterwards.
-3. mccb creates the **mccb migration** application with the exact application permissions listed below, grants admin consent, and creates a client secret valid for one year.
+3. mccb creates the **mccb migration** application with the exact application permissions listed below for the use chosen, grants admin consent, and creates a client secret valid for one year.
 4. Microsoft takes a few minutes to activate a new application and its consent. mccb waits for it, then runs the test of the tenant. The tenant is then ready, with its directory ID, client ID and secret filled in.
+
+**Grant write access**, in the menu of a tenant made this way, adds the write permissions to that same application later, with their admin consent, and waits until they work. It checks first that this application is still the one the tenant signs in with (same client ID): a tenant whose client ID was changed by hand afterwards is no longer seen as made by Connect with Microsoft, and its application gets the permissions by hand. **Remove the application** is refused while mailboxes read from or write to the tenant.
 
 After the migration, remove the application: in the [Entra admin center](https://entra.microsoft.com), **App registrations**, **mccb migration**, **Delete**. Deleting it also removes its consent and secret. The secret expires by itself one year after its creation. To use another application as the sign-in application, or to turn this button off, set `M365_BOOTSTRAP_CLIENT_ID` (see [Configuration](configuration.md)).
 
@@ -82,9 +108,9 @@ If your organisation does not allow this, register the application by hand.
 | `Mail.Read` | reading mail (source) |
 | `Mail.ReadWrite` | writing mail (target) |
 | `Mail-Advanced.ReadWrite.All` | `import_mode` `import_mime` (target) |
-| `Calendars.Read` or `Calendars.ReadWrite` | calendars, source or target |
-| `Contacts.Read` or `Contacts.ReadWrite` | contacts, source or target |
-| `Tasks.Read.All` or `Tasks.ReadWrite.All` | tasks, source or target. Without it, turn off `include_tasks`. |
+| `Calendars.Read` or `Calendars.ReadWrite` | calendars, source or target (`Calendars.ReadWrite` for a target) |
+| `Contacts.Read` or `Contacts.ReadWrite` | contacts, source or target (`Contacts.ReadWrite` for a target) |
+| `Tasks.Read.All` or `Tasks.ReadWrite.All` | tasks, source or target (`Tasks.ReadWrite.All` for a target). Without it, turn off `include_tasks`. |
 | `MailboxSettings.Read` | reading inbox rules (source) |
 | `User.Read.All` | listing the mailboxes of the tenant, for [Migrate a Microsoft 365 tenant](#migrate-a-microsoft-365-tenant). `Directory.Read.All` also works. |
 
@@ -92,7 +118,7 @@ If your organisation does not allow this, register the application by hand.
 
 Required: the mail permission of the direction you migrate (`Mail.Read` for a source, `Mail.ReadWrite` for a target) and `User.Read.All` to list the tenant. Optional: calendars, contacts, tasks, `MailboxSettings.Read`, `Mail-Advanced.ReadWrite.All`. `Tasks.Read.All` is the one most often missing: without it, tasks are left out and the rest goes on.
 
-The **Test** button of a tenant in **Settings**, **Servers** reads the roles of the access token and lists every check. A missing permission is named (for example `Missing application permission User.Read.All (admin consent needed)`), marked required or optional. A missing optional permission turns the matching kind off in the coverage of the matching screen (`permission not granted by the tenant`). A token with no role at all means admin consent was not given.
+The **Test** button of a tenant in **Settings**, **Servers** reads the roles of the access token and lists every check. Once mailboxes write to the tenant, it checks the write permissions too: `Mail.ReadWrite` required, the others optional. The line under the tenant says **Read only** or **Read and write**. A missing permission is named (for example `Missing application permission User.Read.All (admin consent needed)`), marked required or optional. A missing optional permission turns the matching kind off in the coverage of the matching screen (`permission not granted by the tenant`). A token with no role at all means admin consent was not given.
 
 The token is asked for with the scope `https://graph.microsoft.com/.default`. These permissions reach every mailbox of the tenant. To limit them, use [RBAC for Applications](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac) in Exchange Online.
 
@@ -112,7 +138,7 @@ Graph has no way to import a message with everything intact.
 
 Microsoft documents a limit of 4 MB for S/MIME payloads and none for other MIME content. A larger message may be refused with HTTP 413: it is reported as an error for this item, the others go on.
 
-**If you need the received dates, write mail with `imap_oauth2`.** A mailbox has one target, so this takes two mccb mailboxes for the same source: one with the target `imap_oauth2`, the other with the target `m365_graph` and the mail option off. `email` is unique per server: create a second server entry for the second mailbox.
+**If you need the received dates, write mail with `imap_oauth2`.** A mailbox has one target, so this takes two mccb mailboxes for the same source: one with the target `imap_oauth2`, the other with the target `m365_graph` (or the tenant) and the mail option off. `email` is unique per server: create a second server entry for the second mailbox.
 
 ### IMAP with OAuth2, app-only on Exchange Online
 

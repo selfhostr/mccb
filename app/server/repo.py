@@ -25,6 +25,8 @@ def server_view(r) -> dict:
         "builders": r["builders"] if "builders" in r.keys() else None,
         "last_test": r["last_test"] if "last_test" in r.keys() else None,
         "last_test_result": db.jload(r["last_test_result"], None) if "last_test_result" in r.keys() else None,
+        # set: the internal server of that connection (a tenant used as destination), not listed by GET /api/servers
+        "connection_id": r["connection_id"] if "connection_id" in r.keys() else None,
     }
 
 
@@ -85,6 +87,8 @@ def source_view(r) -> dict:
 def source_connection_view(r) -> dict:
     """A source connection (e.g. a Microsoft 365 tenant): never its secret, only has_secret."""
     n = db.q1("SELECT COUNT(*) AS n FROM accounts WHERE source_connection_id=?", (r["id"],))["n"]
+    targets = db.q1("SELECT COUNT(*) AS n FROM accounts WHERE target_connection_id=? AND target_kind IS NOT NULL",
+                    (r["id"],))["n"]
     from ..connectors import wiring  # here: wiring reads this package
     try:
         names = sorted(wiring.load_secrets(r["secret_enc"]))
@@ -93,16 +97,24 @@ def source_connection_view(r) -> dict:
     return {"id": r["id"], "name": r["name"], "kind": r["kind"], "config": db.jload(r["config"], {}) or {},
             "has_secret": bool(r["secret_enc"]), "secret_names": names, "notes": r["notes"] or "",
             "last_test": r["last_test"],
-            "last_test_result": db.jload(r["last_test_result"], None), "accounts": n, "created_at": r["created_at"],
+            # accounts: read through it (source); targets: writing to it (destination)
+            "last_test_result": db.jload(r["last_test_result"], None), "accounts": n, "targets": targets,
+            "can_target": wiring.can_target(r["kind"]), "created_at": r["created_at"],
             "provisioned": db.jload(r["provisioned"], None) if "provisioned" in r.keys() else None}
 
 
 def target_view(r) -> dict:
-    """Own target of an account, kind None = its server (IMAP + DAV with the account's password)."""
+    """Own target of an account, kind None = its server (IMAP + DAV with the account's password). A target linked to
+    a connection (a tenant used as destination): config holds the account's own (mailbox) fields, `connection` names
+    it (null: not linked)."""
     if not r["target_kind"]:
-        return {"kind": None, "config": {}, "has_secret": False}
+        return {"kind": None, "config": {}, "has_secret": False, "connection": None}
+    cid = r["target_connection_id"] if "target_connection_id" in r.keys() else None
+    conn = db.q1("SELECT id, name, kind, secret_enc FROM source_connections WHERE id=?", (cid,)) \
+        if cid is not None else None
     return {"kind": r["target_kind"], "config": db.jload(r["target_config"], {}) or {},
-            "has_secret": bool(r["target_secret_enc"])}
+            "has_secret": bool(conn["secret_enc"]) if conn is not None else bool(r["target_secret_enc"]),
+            "connection": {"id": conn["id"], "name": conn["name"], "kind": conn["kind"]} if conn is not None else None}
 
 
 def _mirror_of(r) -> bool:

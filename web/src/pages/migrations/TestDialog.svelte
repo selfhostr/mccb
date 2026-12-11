@@ -7,11 +7,13 @@
 	import CircleDashed from '@lucide/svelte/icons/circle-dashed';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import Minus from '@lucide/svelte/icons/minus';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { Account } from '../../lib/api/types.ts';
-	import { currentResult } from '../../lib/logic/accounts.ts';
+	import { currentResult, testProbes } from '../../lib/logic/accounts.ts';
 	import { endpointSummary } from '../../lib/logic/connector.ts';
+	import { probeLook } from '../../lib/logic/destination.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
 	import { data } from '../../lib/stores/data.svelte.ts';
@@ -30,11 +32,9 @@
 	const testable = $derived(!!account && sourceTestable(account));
 	const source = $derived(testable ? sourceProbes.get(accountId) : undefined);
 	const sourceLabel = $derived(account ? (endpointSummary(connectors.list, account.source, 'source')?.label ?? '') : '');
-	const PROTOCOLS = [
-		{ key: 'imap', name: 'IMAP' },
-		{ key: 'caldav', name: 'CalDAV' },
-		{ key: 'carddav', name: 'CardDAV' }
-	] as const;
+	const PROTOCOLS = $derived(result ? testProbes(result, m.migrations_test_tenant()) : []);
+	// Passed with a reservation (a tenant read only): its own tone and icon, never the colour alone.
+	const LOOK = { none: { tone: 'ghost', icon: Minus }, ok: { tone: 'signal', icon: Check }, warning: { tone: 'advisory', icon: TriangleAlert }, failed: { tone: 'warning', icon: X } } as const;
 
 	function retest() {
 		data.test([accountId]);
@@ -52,11 +52,15 @@
 			<ul class="m-0 flex list-none flex-col gap-2 p-0">
 				{#each PROTOCOLS as protocol (protocol.key)}
 					{@const probe = result[protocol.key]}
-					<li class="flex items-start gap-2 border-b border-line pb-2">
+					{@const look = probeLook(probe)}
+					<li class="flex items-start gap-2 border-b border-line pb-2" data-testid={`test-probe-${protocol.key}`} data-look={look}>
 						<span class="w-28 shrink-0">
-							<Plate tone={!probe ? 'ghost' : probe.ok ? 'signal' : 'warning'} icon={!probe ? Minus : probe.ok ? Check : X} label={protocol.name} />
+							<Plate tone={LOOK[look].tone} icon={LOOK[look].icon} label={protocol.name} />
 						</span>
-						<span class="min-w-0 flex-1 font-mono text-xs break-words">{prefs.text(probe?.msg) || m.migrations_details_no_message()}</span>
+						<span class="flex min-w-0 flex-1 flex-col gap-1">
+							{#if look === 'warning'}<span class="text-xs font-semibold text-advisory-ink" data-testid="test-warning">{m.migrations_test_warning()}</span>{/if}
+							<span class="font-mono text-xs break-words">{prefs.text(probe?.msg) || m.migrations_details_no_message()}</span>
+						</span>
 						{#if probe?.msg}<CopyButton text={prefs.text(probe.msg)} />{/if}
 					</li>
 				{/each}

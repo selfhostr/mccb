@@ -1,6 +1,7 @@
 """From an `accounts` row to its source and targets. An account without source_kind is a PST account, one without
 target_kind writes to its server (IMAP + DAV) with the account's credentials. An account with source_connection_id
-takes the connection-scoped fields and the secrets of its source from that `source_connections` row."""
+takes the connection-scoped fields and the secrets of its source from that `source_connections` row, one with
+target_connection_id those of its own target (a tenant used as destination)."""
 from __future__ import annotations
 
 import json
@@ -259,6 +260,54 @@ def source_problem(acc) -> str | None:
     return None
 
 
+# ------------------------------------------------------------------ own target linked to a connection (a tenant)
+def target_connection_id(acc) -> int | None:
+    if not acc["target_kind"] or "target_connection_id" not in acc.keys():
+        return None
+    return acc["target_connection_id"]
+
+
+def target_connection_of(acc):
+    """The source_connections row the account's own target is linked to (None: not linked, or the row is gone)."""
+    cid = target_connection_id(acc)
+    return db.q1("SELECT * FROM source_connections WHERE id=?", (cid,)) if cid is not None else None
+
+
+def can_target(kind: str) -> bool:
+    """A connection of this kind can be the destination of accounts: the kind writes, and its target role has
+    connection-scoped fields (a tenant: the connection owns every secret, each account gives its mailbox only)."""
+    spec = registry.get(kind)
+    return spec is not None and spec.target is not None and bool(registry.split_fields(spec.target, "connection"))
+
+
+def target_config(acc) -> dict:
+    """Config of the account's own target: what the account stores, plus the connection-scoped fields of its
+    connection when linked (the connection wins)."""
+    own = db.jload(acc["target_config"], {}) or {}
+    if target_connection_id(acc) is None:
+        return own
+    conn = target_connection_of(acc)
+    spec = registry.get(acc["target_kind"])
+    if spec is not None and spec.target is not None:
+        shared = {f.name for f in registry.split_fields(spec.target, "connection")}
+        own = {k: v for k, v in own.items() if k not in shared}
+    return {**own, **((db.jload(conn["config"], {}) or {}) if conn is not None else {})}
+
+
+def target_secrets(acc) -> dict:
+    if target_connection_id(acc) is None:
+        return load_secrets(acc["target_secret_enc"])
+    conn = target_connection_of(acc)
+    return load_secrets(conn["secret_enc"]) if conn is not None else {}
+
+
+def target_problem(acc) -> str | None:
+    """Why the account's own target cannot be built (None: it can, or the account writes to its server)."""
+    if target_connection_id(acc) is not None and target_connection_of(acc) is None:
+        return "target connection missing"
+    return None
+
+
 def targets_of_account(acc, srv) -> dict[str, Target]:
     """{item kind: target}. The account's own target wins for the kinds it serves, the server covers the others."""
     out: dict[str, Target] = {}
@@ -281,8 +330,11 @@ def targets_of_account(acc, srv) -> dict[str, Target]:
             out[TASKS] = out[CALENDAR].for_item(TASKS)
     kind = acc["target_kind"]
     if kind:
+        problem = target_problem(acc)
+        if problem:
+            raise ConnectorError(problem, ConnectorError.CONFIG)
         role = registry.role_of(kind, "target")
-        own = role.factory(db.jload(acc["target_config"], {}) or {}, load_secrets(acc["target_secret_enc"]), {})
+        own = role.factory(target_config(acc), target_secrets(acc), {})
         for item in role.items:
             pick = getattr(own, "for_item", None)  # DAV: tasks do not go to the same collection as events
             out[item] = pick(item) if pick is not None else own

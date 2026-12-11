@@ -762,6 +762,9 @@ ADMIN_SCOPES = {
     ("DELETE", "applications"): ("Application.ReadWrite.All",),
     ("POST", "appRoleAssignedTo"): ("AppRoleAssignment.ReadWrite.All",),
     ("POST", "appRoleAssignments"): ("AppRoleAssignment.ReadWrite.All",),
+    ("GET", "applications"): ("Application.Read.All", "Application.ReadWrite.All"),
+    ("PATCH", "applications"): ("Application.ReadWrite.All",),
+    ("GET", "appRoleAssignments"): ("Application.Read.All", "Application.ReadWrite.All", "Directory.Read.All"),
 }
 
 
@@ -794,11 +797,14 @@ class FakeEntra(FakeGraph):
         self.passwords: dict[str, str] = {}   # appId -> secret
         self.assignments: list[dict] = []
         self.deleted: list[str] = []
+        self.patches: list[tuple[str, dict]] = []   # (application object id, body) of each PATCH
         # the Graph service principal of the tenant: role ids are per role, not to be hardcoded
         self.graph_sp = {"id": "sp-graph", "appId": GRAPH_APP_ID, "appRoles": [
             {"id": f"role-{i}-{v.lower()}", "value": v, "allowedMemberTypes": ["Application"]}
             for i, v in enumerate(["Mail.ReadWrite", "User.Read.All", "Mail.Read", "Calendars.Read", "Contacts.Read",
-                                   "MailboxSettings.Read", "Tasks.Read.All", "Directory.Read.All"])]}
+                                   "MailboxSettings.Read", "Tasks.Read.All", "Directory.Read.All",
+                                   "Calendars.ReadWrite", "Contacts.ReadWrite", "Tasks.ReadWrite.All",
+                                   "Mail-Advanced.ReadWrite.All"])]}
         self.service_principals: dict[str, dict] = {"sp-graph": self.graph_sp}
 
     def role_value(self, role_id: str) -> str:
@@ -907,6 +913,22 @@ class FakeEntra(FakeGraph):
             assert any(r["id"] == body["appRoleId"] for r in self.graph_sp["appRoles"])
             self.assignments.append(dict(body))
             return httpx.Response(201, json={**body, "id": self.new_id("asg-")})
+        if (g := re.match(r"^/v1\.0/applications/([^/]+)$", path)) and method == "GET":
+            app = self.applications.get(g.group(1))
+            return httpx.Response(200, json=app) if app else self._err(404, "Request_ResourceNotFound")
+        if (g := re.match(r"^/v1\.0/applications/([^/]+)$", path)) and method == "PATCH":
+            app = self.applications.get(g.group(1))
+            if app is None:
+                return self._err(404, "Request_ResourceNotFound")
+            app.update(body)
+            self.patches.append((g.group(1), body))
+            return httpx.Response(204)
+        if (g := re.match(r"^/v1\.0/servicePrincipals/([^/]+)$", path)) and method == "GET":
+            sp = self.service_principals.get(g.group(1))
+            return httpx.Response(200, json=sp) if sp else self._err(404, "Request_ResourceNotFound")
+        if (g := re.match(r"^/v1\.0/servicePrincipals/([^/]+)/appRoleAssignments$", path)) and method == "GET":
+            return httpx.Response(200, json={"value": [{**a, "id": f"asg-{n}"} for n, a in enumerate(self.assignments)
+                                                       if a["principalId"] == g.group(1)]})
         if (g := re.match(r"^/v1\.0/applications/([^/]+)/addPassword$", path)) and method == "POST":
             app = self.applications.get(g.group(1))
             if app is None:

@@ -7,7 +7,7 @@ import dataclasses
 import hashlib
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from ..connectors import m365_provision as mp
 from ..connectors import registry, wiring
 from ..connectors.base import ConnectorError
-from . import db, repo, runs, tenant_match
+from . import db, repo, runs, target_links, tenant_match
 
 router = APIRouter(prefix="/api/source-connections")
 ACTIVE = "('queued','running','paused','stopping')"
@@ -40,11 +40,15 @@ class ProbeIn(BaseModel):
     config: dict[str, Any] | None = None
     secrets: dict[str, str] | None = None
     id: int | None = None  # secrets omitted: those stored on this connection
+    # check the write permissions too (a destination). Omitted: when accounts write to connection `id`
+    target: bool | None = None
 
 
 class ProvisionIn(BaseModel):
     cloud: str = "global"
     name: str | None = Field(None, max_length=120)
+    # read: the read-only roles of a source; write: those of a destination too (see m365_provision.WRITE_ROLES)
+    access: Literal["read", "write"] = "read"
 
 
 class LinkItem(BaseModel):
@@ -126,13 +130,23 @@ def _stored(token: str | None) -> dict:
 
 
 def _linked(cid: int) -> int:
-    return db.q1("SELECT COUNT(*) AS n FROM accounts WHERE source_connection_id=?", (cid,))["n"]
+    """Accounts reading from it (source) or writing to it (destination)."""
+    return target_links.in_use(cid)
 
 
-def _check(kind: str, config: dict, secrets: dict) -> dict:
-    """A refusal is an answer: {ok: false, checks: [...]}, never an HTTP error."""
+def _targets(cid: int) -> int:
+    return db.q1("SELECT COUNT(*) AS n FROM accounts WHERE target_connection_id=? AND target_kind IS NOT NULL",
+                 (cid,))["n"]
+
+
+def _check(kind: str, config: dict, secrets: dict, target: bool = False) -> dict:
+    """A refusal is an answer: {ok: false, checks: [...]}, never an HTTP error. `target`: the write permissions are
+    checked too (the connection is, or will be, a destination)."""
     try:
-        return registry.get(kind).directory.check(config, secrets)
+        directory = registry.get(kind).directory
+        if target:
+            return directory.check(config, secrets, target=True)
+        return directory.check(config, secrets)
     except ConnectorError as e:
         return {"ok": False, "checks": [{"key": "token", "ok": False, "level": "required",
                                          "msg": _scrub(str(e), secrets)}]}
@@ -291,6 +305,12 @@ def update_connection(cid: int, body: ConnectionIn):
         sets["name"] = body.name.strip()
     if body.notes is not None:
         sets["notes"] = body.notes
+    if "name" in sets:
+        target_links.rename_server(cid, sets["name"])
+    if any(str(config.get(k) or "").lower() != str(old_config.get(k) or "").lower() for k in ("client_id", "tenant_id")):
+        # another application (or tenant): the one Connect with Microsoft created is no longer the one in use, so
+        # neither Grant write access nor Remove may act on it any more
+        sets["provisioned"] = None
     if config != old_config or secrets != current:  # the last test no longer says anything about this connection
         sets.update(secret_enc=wiring.dump_secrets(secrets), last_test=None, last_test_result=None)
         _forget(cid)
@@ -305,6 +325,7 @@ def delete_connection(cid: int):
     if n:
         raise HTTPException(409, {"msg": f"{n} account(s) are linked to this connection", "accounts": n})
     db.ex("DELETE FROM source_connections WHERE id=?", (cid,))
+    target_links.forget_server(cid)
     _forget(cid)
     return {"ok": True}
 
@@ -314,19 +335,24 @@ def test_unsaved(body: ProbeIn):
     """Tries a form without saving it; `id` fills the omitted secrets from that connection."""
     _spec(body.kind)
     current: dict = {}
+    target = bool(body.target)
     if body.id is not None:
         r = _row(body.id)
         if r["kind"] == body.kind:
             current = _stored(r["secret_enc"])
+        if body.target is None:
+            target = _targets(body.id) > 0
     config, secrets = _validated(body.kind, body.config, current, body.secrets)
-    return _check(body.kind, config, secrets)
+    return _check(body.kind, config, secrets, target)
 
 
 @router.post("/{cid:int}/test")
-def test_stored(cid: int):
+def test_stored(cid: int, target: int | None = None):
+    """`target` (1/0): check the write permissions too. Omitted: when accounts write to this connection."""
     r = _row(cid)
     _spec(r["kind"])
-    res = _check(r["kind"], db.jload(r["config"], {}) or {}, _stored(r["secret_enc"]))
+    as_target = bool(target) if target is not None else _targets(cid) > 0
+    res = _check(r["kind"], db.jload(r["config"], {}) or {}, _stored(r["secret_enc"]), as_target)
     db.ex("UPDATE source_connections SET last_test=?, last_test_result=? WHERE id=?",
           (time.time(), db.jdump(res), cid))
     return res
@@ -351,7 +377,7 @@ def match(cid: int, server_id: int | None = None, refresh: int = 0):
             raise HTTPException(404, "unknown server")
         return _match(r, s, listing)
     best = None
-    for s in db.q("SELECT * FROM servers ORDER BY name, id"):
+    for s in db.q("SELECT * FROM servers WHERE connection_id IS NULL ORDER BY name, id"):
         res = _match(r, s, listing)
         score = res["counts"].get("ready", 0) + res["counts"].get("linked", 0)
         if best is None or score > best[0]:
@@ -425,6 +451,8 @@ def _link_one(r, spec, server_id: int, item: LinkItem, include_tasks: bool | Non
         except ConnectorError as e:
             return str(e)
         config = {k: v for k, v in merged.items() if k in mailbox_names}
+        if target_links.same_mailbox(a, source=(r["kind"], merged)):
+            return target_links.SAME_MAILBOX_MSG
         if item.manual:
             others = [o for o in c.execute("SELECT * FROM accounts WHERE server_id=? AND source_connection_id=? AND id<>?",
                                            (server_id, r["id"], a["id"])).fetchall()
@@ -505,7 +533,40 @@ def provision(body: ProvisionIn):
     _enabled()
     if body.cloud not in mp.CLOUDS:
         raise HTTPException(422, f"unknown cloud '{body.cloud}'")
-    return _start("provision", body.cloud, save=_save_provisioned, name=(body.name or "").strip())
+    return _start("provision", body.cloud, save=_save_provisioned, name=(body.name or "").strip(), access=body.access)
+
+
+def _save_granted(flow: mp.Flow, roles: list, check: dict) -> dict | None:
+    """The write roles added by a grant flow: noted on the connection, with the check stored as a Test."""
+    r = db.q1("SELECT * FROM source_connections WHERE id=?", (flow.connection_id,))
+    if r is None:
+        return None  # deleted meanwhile
+    prov = db.jload(r["provisioned"], None) or {}
+    prov.update(access="write", roles=sorted(set(prov.get("roles") or []) | set(roles)), granted_at=time.time())
+    db.ex("UPDATE source_connections SET provisioned=?, last_test=?, last_test_result=? WHERE id=?",
+          (db.jdump(prov), time.time(), db.jdump(check), r["id"]))
+    return repo.source_connection_view(_row(r["id"]))
+
+
+@router.post("/{cid:int}/grant-write", status_code=201)
+def grant_write(cid: int):
+    """Starts the device code flow that adds the write permissions (a destination) to the application created by
+    Connect with Microsoft, with their admin consent: no second application. Poll GET /provision/{flow_id}."""
+    r = _row(cid)
+    prov = db.jload(r["provisioned"], None)
+    if not prov or not prov.get("app_object_id") or not prov.get("sp_object_id"):
+        raise HTTPException(409, "this connection was not created by Connect with Microsoft: add the write "
+                                 "permissions to its application by hand (see docs/exchange.md)")
+    _enabled()
+    config = db.jload(r["config"], {}) or {}
+    secret = str(_stored(r["secret_enc"]).get("client_secret") or "")
+    if not secret:
+        raise HTTPException(409, "the client secret of this connection is missing: enter it again first")
+    if not str(config.get("tenant_id") or "").strip() or not str(config.get("client_id") or "").strip():
+        raise HTTPException(409, "the tenant ID and the client ID of this connection are needed")
+    return _start("grant", config.get("cloud") or "global", save=_save_granted, connection_id=cid,
+                  app_object_id=str(prov["app_object_id"]), sp_object_id=str(prov["sp_object_id"]),
+                  tenant_id=str(config.get("tenant_id") or ""), config=config, secret=secret)
 
 
 @router.post("/{cid:int}/deprovision", status_code=201)
@@ -515,6 +576,10 @@ def deprovision(cid: int):
     prov = db.jload(r["provisioned"], None)
     if not prov or not prov.get("app_object_id"):
         raise HTTPException(409, "this connection was not created by Connect with Microsoft")
+    n = _linked(cid)
+    if n:  # the application removed, their source or destination would stop working
+        raise HTTPException(409, {"msg": f"{n} account(s) read from or write to this tenant: delete or move them "
+                                         "first", "accounts": n})
     _enabled()
     config = db.jload(r["config"], {}) or {}
     return _start("deprovision", config.get("cloud") or "global", clear=_clear_provisioned, connection_id=cid,

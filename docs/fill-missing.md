@@ -31,22 +31,54 @@ Details that matter:
 
 By default an item counts as present wherever it is in the mailbox: a mail the user moved to another folder after the migration, or deleted to Deleted Items, is not added back. With **same folder only**, only the folder the item maps to counts.
 
+## Into a Microsoft 365 mailbox
+
+The usual case: the mailbox is in Exchange Online, the user's old PST or OST is uploaded to mccb.
+
+1. **Register the tenant once, with write access.** In **Settings**, **Servers**, add the Microsoft 365 tenant, choose **Read and write** under **Use** and press **Connect with Microsoft**. A tenant already connected read only: **Grant write access** in its menu. See [Migrate into a Microsoft 365 tenant](exchange.md#migrate-into-a-microsoft-365-tenant).
+2. **Create the mailbox.** On **Files**, on the PST or OST, **Migrate to**, pick the tenant under **Destination** and type the address of the mailbox in the tenant. No password: the tenant holds the credentials. The panel of the mailbox says `Destination: tenant <name>, mailbox <address>`.
+3. **Compare, then add**, as below. Do not press **Start**: a normal migration would copy what the other tool already copied.
+
+The comparison only reads the mailbox: a tenant without write access can be compared. Adding the items needs `Mail.ReadWrite` (and `Calendars.ReadWrite`, `Contacts.ReadWrite` for those kinds): without it the job stops before writing anything and names the missing permission. Mail is written with `import_mode` `import_mime`, which keeps it a normal message; if Exchange refuses it, set **Mail import** to `draft` in **Source and destination** of the mailbox (see [Exchange](exchange.md#mail-into-exchange-online-choose-the-path)). Changing the mail import, the time zone or the invitations keeps what was already written; only another tenant or another mailbox starts afresh, and another root folder is asked (send everything again, or keep what is there).
+
+## PST and OST of the same person
+
+One person, one mailbox in the tenant, two files: an old PST and the OST of her Outlook, for example. Each file may hold mail the other lacks. Use both against the same mailbox, one after the other; never create a second mccb mailbox for the same tenant mailbox (mccb refuses it: one mccb mailbox per tenant mailbox).
+
+1. **Upload both files** on **Files** and wait until both are analysed.
+2. **Create the mailbox from the first file**: **Migrate to** on the PST, the tenant under **Destination**, the address of the mailbox. Then compare and add, as below (or **Start**, if nothing was copied into the mailbox before).
+3. **Compare with the second file.** In the panel of the mailbox, choose **Compare with another file**: the **Fill missing** dialog opens with a file picked under **Compare with** (the same choice is in that dialog when opened by **Fill missing**). Pick the OST. The comparison reads the OST instead of the file of the mailbox, which keeps its PST. Read the result, then **Add the N selected items**: they are written from the OST. Only what the OST adds is written; what the PST wrote is found present.
+4. **Or point the mailbox at the second file**: **Migrate to** on the OST with the same address offers **Use this file for the existing mailbox (the history of <first file> is kept)**; the mailboxes of the destination that already have a file are also listed under **Add to an existing mailbox**. The mailbox then reads the OST from now on; what the PST wrote stays known, and pointing back to the PST resumes without duplicates.
+
+Each file keeps its own history: mccb records what it wrote per file, so a rerun from either file never writes an item twice. Two jobs never run at once for the same mailbox, whichever file they read. CLI: `mccb fill ACCOUNT_ID --pst FILE_ID`, then `mccb fill-apply JOB_ID`.
+
 ## Compare first
 
 1. On **Migrations**, select the mailbox (its source and target set as for a migration) and choose **Fill missing**.
 2. Choose the scope (whole mailbox, or same folder only), an optional date range (for example only items dated before the day of the migration), and where to write (see below).
-3. Click **Compare**. This is a dry run: a job (mode `fill`) connects, lists and compares, and writes nothing anywhere. It runs in the worker like any job: pause, stop and resume work, and a PST is read in the job's own process.
+3. Click **Compare (dry run)**. This is a dry run: a job (mode `fill`) connects, lists and compares, and writes nothing anywhere. It runs in the worker like any job: pause, stop and resume work, and a PST is read in the job's own process.
 4. Open the job: per kind and per folder, the items at the source, present, missing, left out by the dates or the filters of the mailbox, given up by an earlier run (an item the PST library crashed on, one refused for its size: not compared, not a source problem), and unreadable at the source. Below, the list of the missing items (date, sender, subject, folder), the items found present by a weaker rule only, and **Download CSV**.
 
 A dry run that cannot list a target folder in full (an error of the server, a calendar object it cannot parse, an answer it says is incomplete) goes on, but says **comparison incomplete** and names the folders, in the job, the API and the first lines of the CSV: what those folders hold is not counted, so items listed as missing may be there. An apply refuses to run until they can be listed.
 
 Read the list before going further. If it is far longer than expected, check the scope and the dates, and look at a few items in the mailbox by hand.
 
+## Review and choose what is added
+
+Nothing is written until you have seen the list and confirmed it.
+
+- **The list.** Each item shows its date, sender, recipients, subject, folder, size, number of attachments (when the source gave the whole message; an IMAP source gives the header only) and why it is listed. Search it (subject, sender, recipients, folder), sort it by any column, filter it by folder, page through it.
+- **Preview.** **Preview** on an item reads it at the source now, read only: its header (from, to, cc, date, subject), the start of its text and the names of its attachments. A PST or OST is read in a separate process, as the file preview is.
+- **Selection.** Every missing item is ticked at first. Untick items one by one, a whole folder at once (pick it under **Folder**, then **Select none in this folder**), or everything the current search shows (**Select all**, **Select none** act on the filter). The count of what is ticked, and its size, stays above the list. The items found present by a weaker rule (same date, sender and subject, no id both sides share) are listed apart (**List**, **Found by date, sender and subject, or by content**) and unticked: tick one to add it anyway (**Add anyway**) when you judge it is really missing. The selection is saved on the comparison: a reload, or another administrator, sees the same.
+- **Confirmation.** **Add the N selected items** opens a summary before anything is written: the number of items and their size, the mailbox (tenant or server) and the folder they go to, with "Nothing on the destination is deleted, moved or changed." The folder is chosen there too, and **Add them** starts the job.
+- **A separate folder by default.** The confirmation (and the comparison dialog) pre-selects **A separate folder**, `Recovered items YYYY-MM-DD`: undoing the whole addition is deleting that one folder in the mailbox. Choose **The folders they map to** only when the user wants them in place.
+- **The report.** The job that adds the items lists the same items with what became of each: **Written**, **Already there** (`skipped`, found on the target when written), **Error**, or **Not selected** (`not_selected`, missing but not ticked, not written), with a filter per status. **Download CSV** gives that list.
+
 ## Add the missing items
 
-Click **Add the N missing items** on a finished comparison. A new job compares again (the mailbox may have changed since), then writes only what is still missing:
+Click **Add the N selected items** on a finished comparison and confirm with **Add them**. A new job compares again (the mailbox may have changed since), then writes only what is still missing among the items ticked (and the weak matches ticked, written all the same):
 
-- Into the folders they map to (default), with the [folder mapping](planning.md#folder-mapping) of the mailbox, or into a separate folder, `Recovered items YYYY-MM-DD` by default, with the same folder tree below it. A separate folder is the cautious choice for a first run: the user can look and move what she wants. Calendars and contacts always go to the collections they map to.
+- Into a separate folder, `Recovered items YYYY-MM-DD` by default, with the same folder tree below it (pre-selected in the interface: undoing is deleting that folder, and the user can look and move what she wants), or into the folders they map to, with the [folder mapping](planning.md#folder-mapping) of the mailbox (the default of the API and of `mccb fill` without `--recovered`). Calendars and contacts always go to the collections they map to.
 - With their read, answered and starred flags and their original dates, as in a migration.
 - Each written item carries mccb's import id, and is recorded like any migrated item: a pause, a crash or a rerun never writes it twice (see [Pause, resume and retry](resume.md)). Running fill missing again finds them present.
 
@@ -65,11 +97,15 @@ A dry run reaches the target through a wrapper that lets only reads through, and
 
 ## API
 
-- `POST /api/runs {account_ids, mode: "fill", dry_run, fill: {scope, into, recovered_folder, before, after, tolerance}}`. `dry_run` is `true` by default. `scope`: `mailbox` (default) or `folder`. `into`: `original` (default) or `recovered`, below `recovered_folder` (default `Recovered items YYYY-MM-DD`, the day of the request). `before` and `after`: `YYYY-MM-DD`, UTC; items without a date are never left out. `tolerance`: seconds between two `Date` headers of one message (5). Answer: `{accounts: [{account_id, email, ready, blocked, notes, job_id?}], jobs}`. Blocked codes: `job_active`, `no_index` (the target cannot list what it holds), `no_kind`, `source_problem`, `unknown_account`.
+- `POST /api/runs {account_ids, mode: "fill", dry_run, fill: {scope, into, recovered_folder, before, after, tolerance}, pst_id?}`. `dry_run` is `true` by default. `pst_id`: compare with (and on apply, write from) that uploaded file instead of the source of each mailbox; the job view then has `fill.pst_id` and `fill.pst: {id, filename}`, kept by `fill-apply` and by a rerun (see [PST and OST of the same person](#pst-and-ost-of-the-same-person)). `scope`: `mailbox` (default) or `folder`. `into`: `original` (default) or `recovered`, below `recovered_folder` (default `Recovered items YYYY-MM-DD`, the day of the request). `before` and `after`: `YYYY-MM-DD`, UTC; items without a date are never left out. `tolerance`: seconds between two `Date` headers of one message (5). Answer: `{accounts: [{account_id, email, ready, blocked, notes, job_id?}], jobs}`. Blocked codes: `job_active`, `no_index` (the target cannot list what it holds), `no_kind`, `source_problem`, `unknown_account`.
 - `GET /api/jobs/{id}`: `fill: {options, dry_run, kinds: {mail, calendar, contacts: {source, present, missing, filtered, skipped, unreadable, written, errors, present_at_write, by}}, folders, notes, incomplete, target_folders}`. `by` says why items are present: `message_id`, `headers`, `uid`, `content`, `resource`, `import_id`, `migrated`. `incomplete`: `[{kind, folder, error}]`, the target folders that could not be listed.
-- `GET /api/jobs/{id}/missing?kind=&status=&weak=&offset=&limit=`: `{total, items: [{kind, folder, target, item_key, date, sender, subject, status, error}], incomplete}`. `status` is `missing` after a dry run, `written`, `error`, `pending` or `skipped` (found on the target when written) after an apply, and `present_by_headers` or `present_by_content` for an item found present by a weaker rule. `weak=true` lists only those, `weak=false` all but those.
+- `GET /api/jobs/{id}/missing?kind=&status=&weak=&folder=&q=&sort=&order=&selected=&offset=&limit=`: `{total, items: [{id, kind, folder, target, item_key, date, sender, recipients, subject, size, attachments, status, error, selected, forced}], incomplete, selected, selected_bytes, selected_forced}`. `sort`: `date`, `sender`, `recipients`, `subject`, `folder`, `size`, `attachments`, `kind`, `status`; `order`: `asc` or `desc`. `attachments` is null when only the header was read. `status` is `missing` after a dry run, `written`, `error`, `pending`, `skipped` (found on the target when written) or `not_selected` after an apply, and `present_by_headers` or `present_by_content` for an item found present by a weaker rule. `weak=true` lists only those, `weak=false` all but those.
+- `PUT /api/jobs/{id}/missing/selection {selected, ids?, kind?, status?, weak?, folder?, q?}`: ticks or unticks these rows, or every row matching the filters, on a finished dry run (**409** otherwise); only missing rows and weak matches. Answer: `{selected, selected_bytes, selected_forced}`.
+- `GET /api/jobs/{id}/missing/summary`: `{items, bytes, forced, kinds, destination: {account_id, mailbox, tenant, server}, options, pst, note}`, the confirmation step.
+- `GET /api/jobs/{id}/missing/{row}/preview`: `{id, kind, folder, size, headers: {from, to, cc, date, subject}, text, truncated, attachments: [{name, type, size}]}`, read at the source now (**404** the item is gone, **502** or **504** the source failed).
+- `POST /api/jobs/{id}/fill-apply {into?, recovered_folder?}`: from a dry run, writes only the rows ticked (**409** when none is); `into` and `recovered_folder` replace where they go. The apply job has `fill.selection: {id, from_job, items, forced}` and per kind `not_selected` and `forced`; its list gives each item's outcome, `not_selected` included. The CSV adds the columns `to`, `size`, `attachments`, `selected`, `forced`.
 - `GET /api/jobs/{id}/missing.csv`: the same list as CSV (UTF-8 with BOM, dates in UTC). A comparison that is incomplete starts with one `not_compared` row per target folder that could not be listed.
-- `POST /api/jobs/{id}/fill-apply`: an apply job with the options of a finished fill job, logged as `AUDIT` like `POST /api/runs` with `dry_run: false`. **409** when another job of the mailbox is active.
+- `POST /api/jobs/{id}/fill-apply`: an apply job with the options of a finished fill job (the selection, see above), logged as `AUDIT` like `POST /api/runs` with `dry_run: false`. **409** when another job of the mailbox is active.
 
 Command line: `mccb fill ID... [--apply] [--scope folder] [--before D] [--after D] [--recovered] [--watch]`, `mccb missing JOB [--csv]`, `mccb fill-apply JOB [--watch]` (see [Command line](cli.md)).
 

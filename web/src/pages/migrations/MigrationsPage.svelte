@@ -14,6 +14,7 @@
 	import type { Account, Job } from '../../lib/api/types.ts';
 	import { fmtBytes, fmtLeft } from '../../lib/format.ts';
 	import { connectionCounts, importPlan, type ImportPlan, matchesFilter, overallProgress, rowRank, sizeTotals, type StatusFilter, STATUS_FILTERS, summarize } from '../../lib/logic/accounts.ts';
+	import { destinationOptions } from '../../lib/logic/destination.ts';
 	import { type BulkJobAction, bulkJobActions, jobsFor } from '../../lib/logic/bulk.ts';
 	import { FILE_ACCEPT } from '../../lib/logic/pst.ts';
 	import { headerState, splitSelection, toggleAllVisible } from '../../lib/logic/selection.ts';
@@ -65,6 +66,8 @@
 	const hasFilter = $derived(!!(q || server || status || batch));
 
 	const all = $derived([...data.accounts.values()].sort((a, b) => a.email.localeCompare(b.email)));
+	/** The server filter: the servers, then the tenants mailboxes are written to (each has its own hidden server). */
+	const destinations = $derived(destinationOptions(data.servers, data.accounts.values()));
 
 	// What filter, order and counts read from the jobs, as one string. Progress does not change it,
 	// so a progress event does not refilter or reorder the list: only a change of status does.
@@ -202,7 +205,7 @@
 		| { kind: 'server' }
 		| { kind: 'bulk-edit' }
 		| { kind: 'mirror'; ids: number[] }
-		| { kind: 'fill'; ids: number[] }
+		| { kind: 'fill'; ids: number[]; withFile?: boolean }
 		| { kind: 'bulk-delete' }
 		| { kind: 'bulk-stop' }
 		| null
@@ -313,7 +316,7 @@
 	/** The mirror resync of the selection, or of one mailbox (its panel, its job). */
 	const openMirror = (ids: number[]) => (dialog = { kind: 'mirror', ids });
 	/** Fill missing for the selection, or for one mailbox (its panel, its job). */
-	const openFill = (ids: number[]) => (dialog = { kind: 'fill', ids });
+	const openFill = (ids: number[], withFile = false) => (dialog = { kind: 'fill', ids, withFile });
 
 	/** The start button of one mailbox's panel: the same dialog as for a selection, with one mailbox. */
 	function startOne(account: Account) {
@@ -324,7 +327,7 @@
 <svelte:window onscroll={onScroll} onresize={measure} />
 
 {#snippet settings(id: number, inJob?: boolean)}
-	<AccountSettings {id} {inJob} onmirror={(accountId) => openMirror([accountId])} onfill={(accountId) => openFill([accountId])} ondetails={(accountId) => (dialog = { kind: 'details', id: accountId })} onupload={uploadFor} onroute={(a) => (dialog = { kind: 'route', account: a })} onedit={(a) => (dialog = { kind: 'edit', account: a })} onstart={startOne} />
+	<AccountSettings {id} {inJob} onmirror={(accountId) => openMirror([accountId])} onfill={(accountId, withFile) => openFill([accountId], withFile)} ondetails={(accountId) => (dialog = { kind: 'details', id: accountId })} onupload={uploadFor} onroute={(a) => (dialog = { kind: 'route', account: a })} onedit={(a) => (dialog = { kind: 'edit', account: a })} onstart={startOne} />
 {/snippet}
 
 <!-- On a wide screen the list stays beside the panel instead of under it. -->
@@ -412,11 +415,11 @@
 						<option value="done">{m.migrations_filter_done()}</option>
 						<option value="problem">{m.migrations_filter_problem()}</option>
 					</select>
-					{#if data.servers.length > 1}
-						<select class="input w-auto max-w-48" aria-label={m.migrations_filter_server()} value={server == null ? '' : String(server)} onchange={(e) => router.setParams({ server: e.currentTarget.value || null })}>
+					{#if destinations.length > 1}
+						<select class="input w-auto max-w-48" aria-label={m.migrations_filter_server()} value={server == null ? '' : String(server)} onchange={(e) => router.setParams({ server: e.currentTarget.value || null })} data-testid="filter-server">
 							<option value="">{m.migrations_filter_all_servers()}</option>
-							{#each data.servers as item (item.id)}
-								<option value={String(item.id)}>{item.name}</option>
+							{#each destinations as item (item.id)}
+								<option value={String(item.id)}>{item.tenant ? m.targets_option({ name: item.name }) : item.name}</option>
 							{/each}
 						</select>
 					{/if}
@@ -523,11 +526,11 @@
 {#if dialog?.kind === 'server'}
 	<AddServer onclose={closeDialog} />
 {:else if dialog?.kind === 'add'}
-	<NewMigrationDialog defaultServer={server} onclose={closeDialog} />
+	<NewMigrationDialog defaultServer={data.servers.some((s) => s.id === server) ? server : null} onclose={closeDialog} />
 {:else if dialog?.kind === 'edit'}
 	<AccountDialog account={dialog.account} onclose={closeDialog} />
 {:else if dialog?.kind === 'csv'}
-	<CsvDialog defaultServer={server} onclose={closeDialog} />
+	<CsvDialog defaultServer={data.servers.some((s) => s.id === server) ? server : null} onclose={closeDialog} />
 {:else if dialog?.kind === 'route'}
 	<RouteDialog account={dialog.account} onclose={closeDialog} />
 {:else if dialog?.kind === 'details'}
@@ -537,7 +540,7 @@
 {:else if dialog?.kind === 'mirror'}
 	<MirrorDialog ids={dialog.ids} onclose={closeDialog} ondone={imported} />
 {:else if dialog?.kind === 'fill'}
-	<FillDialog ids={dialog.ids} onclose={closeDialog} />
+	<FillDialog ids={dialog.ids} withFile={dialog.withFile} onclose={closeDialog} />
 {:else if dialog?.kind === 'bulk-edit'}
 	<BulkEditDialog ids={split.targets} onclose={closeDialog} />
 {:else if dialog?.kind === 'bulk-delete'}
