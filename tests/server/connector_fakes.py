@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from app.connectors import registry
-from app.connectors.base import (CAP_PARALLEL, CAP_READBACK, ConnectorError, FetchedItem, FolderPlan, Source,
+from app.connectors.base import (CAP_INDEX, CAP_PARALLEL, CAP_READBACK, ConnectorError, FetchedItem, FolderPlan, Source,
                                  SourceFolder, SourceItem, Target, TargetSession)
 
 T0 = datetime(2024, 3, 1, 12, 0, tzinfo=timezone.utc)
@@ -20,11 +20,14 @@ class MemoryMailbox:
         self.generation = 1      # part of the keys: changing it mimics a new UIDVALIDITY
         self.fetch_errors: dict[str, ConnectorError] = {}
         self.fetches: list[str] = []
+        self.custom: dict[tuple[str, int], bytes] = {}  # (folder, index) -> raw message instead of the default one
 
     def key(self, folder: str, i: int) -> str:
         return f"{folder}-{self.generation}-{i}"
 
     def raw(self, folder: str, i: int) -> bytes:
+        if (folder, i) in self.custom:
+            return self.custom[(folder, i)]
         return (f"From: a@example.test\r\nTo: b@example.test\r\nSubject: {folder} {i}\r\n"
                 f"Message-ID: <{folder}.{i}@example.test>\r\n\r\nbody {i}\r\n").encode()
 
@@ -71,7 +74,13 @@ class MemoryStore:
 
     def copies(self) -> Counter:
         with self.lock:
-            return Counter(i[1] for i in self.items)
+            return Counter(i[1] for i in self.items if i[1])
+
+    def add_foreign(self, folder: str, raw: bytes) -> None:
+        """A message another tool put there: no import id of ours."""
+        with self.lock:
+            self.folders.add(folder)
+            self.items.append((folder, "", raw, [], None))
 
 
 class MemorySession(TargetSession):
@@ -116,6 +125,16 @@ class MemorySession(TargetSession):
         with self.store.lock:
             return sum(i[0] == folder and i[1].startswith(f"<{namespace}-") for i in self.store.items)
 
+    def index_folders(self, kind):
+        with self.store.lock:
+            return sorted(self.store.folders | {i[0] for i in self.store.items})
+
+    def index(self, folder, kind):
+        from app.server.fillmatch import entry_from_header
+        with self.store.lock:
+            self.store.indexed = getattr(self.store, "indexed", 0) + 1
+            return [entry_from_header(folder, i[2]) for i in self.store.items if i[0] == folder]
+
     def read(self, folder, remote_id):
         with self.store.lock:
             for i in self.store.items:
@@ -125,7 +144,7 @@ class MemorySession(TargetSession):
 
 
 class MemoryTarget(Target):
-    capabilities = frozenset({CAP_PARALLEL, CAP_READBACK})
+    capabilities = frozenset({CAP_PARALLEL, CAP_READBACK, CAP_INDEX})
 
     def __init__(self, config, secrets, ctx=None):
         self.store = TARGETS[config["name"]]

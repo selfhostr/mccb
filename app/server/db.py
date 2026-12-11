@@ -136,6 +136,22 @@ CREATE TABLE IF NOT EXISTS job_logs (
     msg TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS job_logs_job ON job_logs(job_id, id);
+-- fill missing (docs/fill-missing.md): the source items a fill job found missing on the target, for the report and
+-- its CSV. Rewritten by every run of the job (status: missing, written, error, skipped)
+CREATE TABLE IF NOT EXISTS fill_missing (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    target TEXT,
+    item_key TEXT NOT NULL,
+    date REAL,
+    sender TEXT,
+    subject TEXT,
+    status TEXT NOT NULL DEFAULT 'missing',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS fill_missing_job ON fill_missing(job_id, id);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -369,6 +385,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # version (DAV etag) of the item on the target as mccb last wrote it: changed there since, the mirror leaves it
     _add_column(conn, "items", "target_etag TEXT")
     _add_column(conn, "jobs", "mirror TEXT")
+    # fill missing (docs/fill-missing.md): {options, dry_run, kinds: {counters}, folders: [...], notes} of a fill job
+    _add_column(conn, "jobs", "fill TEXT")
     _add_column(conn, "jobs", "rate_bytes REAL")  # bytes/s (sliding 60 s)
     _add_column(conn, "jobs", "tuning TEXT")      # JSON {mode, builders, connections, fallback}
     _add_column(conn, "jobs", "bytes_ok INTEGER")  # bytes of mail imported for the source of the job, all runs
