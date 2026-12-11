@@ -21,7 +21,8 @@ import httpx
 
 from . import exchange_base as xb
 from . import oauth, pim, registry
-from .base import (CALENDAR, CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INTERNAL_DATE, CAP_INVENTORY,
+from .base import (CALENDAR, CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INDEX, CAP_INTERNAL_DATE,
+                   CAP_INVENTORY,
                    CAP_MIRROR, CAP_MOVE, CAP_PARALLEL, CAP_RULES, CAP_SET_FLAGS, CAP_UPDATE, CONTACTS, DELETE_HARD,
                    DELETE_SOFT, DELETE_TRASH, MAIL, MIRROR_DELETED_FLAG, TASKS, Changes, ConnectorError, FetchedItem,
                    FolderPlan, Listing, OutgoingItem, RemoteItem, Source, SourceFolder, SourceItem, Target,
@@ -1260,6 +1261,90 @@ class GraphSession(TargetSession):
         return {"protocol": "Microsoft Graph", "mailbox": self.target.config.get("mailbox"),
                 "import_mode": self.target.import_mode, "send_invitations": self.target.send_invitations}
 
+    # -- fill missing (CAP_INDEX): every item of a folder, whoever wrote it, header-level fields only. Read only.
+    def _index_walk(self, kind: str, url: str, prefix: list[str], out: list[str], seen: set[str]) -> None:
+        from ..server.runner import folder_key
+        for f in self._c().all(url, {"$top": str(PAGE)}):
+            fid = str(f.get("id") or "")
+            if not fid or fid in seen:
+                continue
+            seen.add(fid)
+            path = prefix + [str(f.get("displayName") or fid)]
+            spec = f"{kind}:{folder_key(path)}"
+            base = "/mailFolders" if kind == MAIL else "/contactFolders"
+            self._urls[spec] = f"{base}/{fid}"  # index() reads it by its id, never by its name again
+            out.append(spec)
+            if kind == CONTACTS or f.get("childFolderCount") or "childFolderCount" not in f:
+                self._index_walk(kind, f"{base}/{fid}/childFolders", path, out, seen)
+
+    def index_folders(self, kind: str) -> list[str]:
+        """Every mail folder (nested ones, Deleted Items and Junk included), every calendar, the default contacts
+        folder and every contact folder: once each, as specs index() reads by the id found here."""
+        from ..server.runner import folder_key
+        out: list[str] = []
+        if kind == MAIL:
+            self._index_walk(MAIL, "/mailFolders", [], out, set())
+        elif kind == CALENDAR:
+            for cal in self._c().all("/calendars", {"$top": str(PAGE)}):
+                cid = str(cal.get("id") or "")
+                if not cid:
+                    continue
+                spec = (f"{CALENDAR}:@{xb.DEFAULT}" if cal.get("isDefaultCalendar")
+                        else f"{CALENDAR}:{folder_key([str(cal.get('name') or cid)])}")
+                self._urls[spec] = "/calendar" if cal.get("isDefaultCalendar") else f"/calendars/{cid}"
+                out.append(spec)
+        elif kind == CONTACTS:
+            out.append(f"{CONTACTS}:@{xb.DEFAULT}")
+            self._index_walk(CONTACTS, "/contactFolders", [], out, set())
+        return out
+
+    def index(self, folder: str, kind: str) -> list:
+        from ..server import fillmatch
+        kind = xb.parse_spec(folder)[0] or kind
+        try:
+            url = self._folder(folder)
+        except ConnectorError as e:
+            if e.kind == ConnectorError.FOLDER_MISSING:
+                return []
+            raise
+        c = self._c()
+        out = []
+        try:
+            if kind == MAIL:
+                params = {"$select": "id,internetMessageId,sentDateTime,receivedDateTime,from,subject",
+                          "$top": str(PAGE),
+                          "$expand": f"singleValueExtendedProperties($filter=id eq '{PROP_IMPORT}' or "
+                                     f"id eq '{PROP_HEADER}')"}
+                for o in c.all(self._items_url(url, MAIL), params):
+                    sender = ((o.get("from") or {}).get("emailAddress") or {}).get("address")
+                    mark = _ext_value(o, PROP_IMPORT) or _ext_value(o, PROP_HEADER)
+                    out.append(fillmatch.mail_entry(folder, o.get("internetMessageId"),
+                                                    o.get("sentDateTime") or o.get("receivedDateTime"), sender,
+                                                    o.get("subject"), str(mark) if mark else None))
+            elif kind == CALENDAR:
+                params = {"$select": "id,iCalUId,type,subject,start,end,isAllDay,originalStartTimeZone",
+                          "$top": str(PAGE),
+                          "$expand": f"singleValueExtendedProperties($filter=id eq '{PROP_IMPORT}')"}
+                for o in c.all(self._items_url(url, CALENDAR), params):
+                    try:
+                        e = event_from_json(o, [])
+                    except ConnectorError:
+                        continue  # no start or end: nothing to compare it by
+                    mark = _ext_value(o, PROP_IMPORT)
+                    out.append(fillmatch.entry_from_event(folder, e, str(mark) if mark else None))
+            elif kind == CONTACTS:
+                params = {"$select": "id,displayName,emailAddresses", "$top": str(PAGE),
+                          "$expand": f"singleValueExtendedProperties($filter=id eq '{PROP_IMPORT}')"}
+                for o in c.all(self._items_url(url, CONTACTS), params):
+                    mark = _ext_value(o, PROP_IMPORT)
+                    out.append(fillmatch.entry_from_contact(folder, contact_from_json(o, ""), str(mark) if mark else None))
+        except GraphError as e:
+            if e.status == 404 and e.code in ("ErrorItemNotFound", "ResourceNotFound", "ErrorInvalidIdMalformed"):
+                self._urls.pop(folder, None)
+                return []
+            raise
+        return out
+
     # -- mirror. Only items carrying OUR mark, read again just before each change; DELETE moves them to Deleted Items
     # (never permanentDelete); events are never touched when Graph would mail their attendees.
     def _mirror_item_path(self, folder: str, kind: str, ref: str) -> str:
@@ -1570,7 +1655,7 @@ def _sort_key(value: datetime | date) -> datetime:
 class GraphTarget(Target):
     # no CAP_READBACK: Exchange rewrites the MIME it stores, a re-read never hashes the same
     capabilities = frozenset({CAP_FOLDERS, CAP_FLAGS, CAP_PARALLEL, CAP_INVENTORY, CAP_DELETE, CAP_UPDATE, CAP_SET_FLAGS,
-                              CAP_MOVE})
+                              CAP_MOVE, CAP_INDEX})
 
     def __init__(self, config: dict, secrets: dict, ctx: dict | None = None):
         self.config = config

@@ -663,6 +663,35 @@ class ImapConn:
         m = re.search(r"UIDVALIDITY\s+(\d+)", t, re.I)
         return m.group(1) if m else ""
 
+    def fetch_headers(self, name: str, uids: list[str], fields: str) -> dict[str, tuple[list[str], bytes]]:
+        """{uid: (flags, header lines of `fields`)} in chunks of UID FETCH, the folder opened with EXAMINE and
+        BODY.PEEK: nothing is marked read, nothing changes. For fill missing (index of a target, keys of a source)."""
+        if not uids:
+            return {}
+        self.ensure_selected(name, True)
+        out: dict[str, tuple[list[str], bytes]] = {}
+        asked = {str(u) for u in uids}
+        for _chunk, uset in uid_sets(uids):
+            try:
+                with self._patient():
+                    typ, data = self._m().uid("FETCH", uset, f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({fields})])")
+            except Exception as e:
+                raise wrap_exc(e) from e
+            self._check(typ, data, "FETCH")
+            data = list(data or [])
+            for j, d in enumerate(data):
+                if not (isinstance(d, tuple) and len(d) >= 2 and isinstance(d[1], bytes)):
+                    continue
+                tail = data[j + 1] if j + 1 < len(data) and isinstance(data[j + 1], bytes) else b""
+                meta = (d[0] or b"") + b" " + tail
+                mu = re.search(rb"UID\s+(\d+)", meta)
+                if not mu or mu.group(1).decode() not in asked:  # an unsolicited FETCH may name another message
+                    continue
+                mf = re.search(rb"FLAGS\s+\(([^)]*)\)", meta)
+                flags = mf.group(1).decode("utf-8", "replace").split() if mf else []
+                out[mu.group(1).decode()] = (flags, d[1])
+        return out
+
     # -- mirror mode on the TARGET (app/server/mirror.py): our own messages only, by UID
     def flags_and_header(self, name: str, uids: list[str], header: str) -> dict[str, tuple[list[str], list[str]]]:
         """{uid: (flags, [unfolded values of `header`])} in chunks of UID FETCH (BODY.PEEK: nothing marked read)."""

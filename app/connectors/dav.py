@@ -14,8 +14,8 @@ from urllib.parse import unquote
 
 from ..server.dav import DavClient, DavError, DavIncomplete, decode_object
 from . import davfix, registry
-from .base import (CALENDAR, CAP_DELETE, CAP_FOLDERS, CAP_INVENTORY, CAP_MIRROR, CAP_READBACK, CAP_UPDATE, CONTACTS,
-                   DELETE_HARD, NOT_SENT, TASKS, ConnectorError, FetchedItem, FolderPlan, Listing, OutgoingItem,
+from .base import (CALENDAR, CAP_DELETE, CAP_FOLDERS, CAP_INDEX, CAP_INVENTORY, CAP_MIRROR, CAP_READBACK, CAP_UPDATE,
+                   CONTACTS, DELETE_HARD, NOT_SENT, TASKS, ConnectorError, FetchedItem, FolderPlan, Listing, OutgoingItem,
                    RemoteItem, Source, SourceFolder, SourceItem, Target, TargetSession)
 from .imap import folder_hash
 
@@ -470,6 +470,53 @@ class DavSession(TargetSession):
         self._remember(folder, ref)  # the etag of the inventory stays: a second write without one gets 412
         return ref
 
+    # ---- fill missing (CAP_INDEX): every object of a collection, whoever wrote it. PROPFIND and REPORT only.
+    INDEX_BATCH = 100  # objects per calendar-multiget / addressbook-multiget
+
+    def index_folders(self, kind: str) -> list[str]:
+        """Every collection of the account that holds this kind (a calendar that says it takes no VEVENT is left
+        out). Discovery here never creates the default collection."""
+        cfg = self.config
+        c = self._c()
+        try:
+            coll, home = c._discover(self.dav_kind, cfg.get("url") or None, cfg.get("email") or cfg.get("login") or "",
+                                     cfg.get("discovery_host") or "", False, self.component)
+            if coll is None and home is None:
+                return []
+            rows = c.listing(self.dav_kind, coll, home)
+        except DavError as e:
+            raise convert(e) from e
+        out = []
+        for url, _label, comps, _w in rows:
+            if self.dav_kind == "caldav" and comps and self.component not in comps:
+                continue
+            if url not in out:
+                out.append(url)
+        return out
+
+    def index(self, folder: str, kind: str) -> list:
+        from ..server import fillmatch
+        c = self._c()
+        try:
+            hrefs = sorted(c.etags(folder))
+            got: dict[str, tuple[str, str]] = {}
+            for i in range(0, len(hrefs), self.INDEX_BATCH):
+                got.update(c.multiget(self.dav_kind, folder, hrefs[i:i + self.INDEX_BATCH]))
+        except DavError as e:
+            if e.status == 404:
+                return []
+            raise convert(e) from e
+        want = CONTACTS if self.dav_kind == "carddav" else CALENDAR
+        out = []
+        for _href, (_etag, data) in sorted(got.items()):
+            raw = (data or "").encode("utf-8")
+            if want == CALENDAR and b"BEGIN:VEVENT" not in raw.upper():
+                continue  # a task in a calendar that holds both
+            entry = fillmatch.entry_from_object(folder, want, raw)
+            if entry is not None:
+                out.append(entry)
+        return out
+
     # ---- collections an earlier run left behind (app/server/davcleanup.py)
     def collections_now(self) -> list[tuple[str, str]]:
         """[(url, display name)] of every collection of this kind of the account, as the server lists them now ([]
@@ -770,7 +817,7 @@ def uid_name(raw: bytes, ext: str) -> str | None:
 
 
 class DavTarget(Target):
-    capabilities = frozenset({CAP_READBACK, CAP_INVENTORY, CAP_DELETE, CAP_UPDATE})
+    capabilities = frozenset({CAP_READBACK, CAP_INVENTORY, CAP_DELETE, CAP_UPDATE, CAP_INDEX})
     names_resources = True  # an item IS its resource name: two items of one name are one resource
     keep_versions = False   # set by a mirror job: every write's etag is read when the PUT does not give it
     dav_kind = "caldav"
