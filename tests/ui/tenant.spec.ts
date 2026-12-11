@@ -77,7 +77,7 @@ test.describe('Microsoft 365 tenants', () => {
 		await expect(dialog.locator('[data-step="signin"]')).toHaveAttribute('data-state', 'done');
 		await expect(dialog.getByTestId('provision-done')).toBeVisible({ timeout: 20_000 });
 		await expect(dialog.locator('[data-check="tasks"]')).toContainText('OK');
-		expect((await state(page)).provisionCalls).toEqual([{ cloud: 'global', name: 'Fabrikam' }]);
+		expect((await state(page)).provisionCalls).toEqual([{ cloud: 'global', name: 'Fabrikam', access: 'read' }]);
 		await dialog.getByTestId('provision-migrate').click();
 		await expect(page).toHaveURL(/\/tenants\/2\/migrate/);
 	});
@@ -434,6 +434,53 @@ test.describe('Microsoft 365 tenants', () => {
 		const res = await page.request.post('/api/source-connections/1/link', { data: { server_id: 3, links: [{ account_id: id, mailbox_id: jules, manual: true }] } });
 		expect(res.status()).toBe(409);
 		expect(JSON.stringify(await res.json())).toContain('already the destination of hugo.martin@contoso.example');
+	});
+
+	test('a tenant as destination: New migration offers it next to the servers and asks the mailbox address only', async ({ page }) => {
+		await ready(page);
+		await page.getByRole('button', { name: 'New migration', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		const to = dialog.getByRole('radiogroup', { name: 'To', exact: true });
+		await to.locator('[data-kind="tenant-1"]').click();
+		await expect(dialog.getByTestId('to-tenant-hint')).toContainText('Contoso');
+		// No destination password nor login: the tenant holds the credentials.
+		await expect(dialog.getByLabel('Destination password')).toHaveCount(0);
+		await dialog.getByRole('textbox', { name: 'Source login' }).fill('ann@legacy.example');
+		await dialog.getByLabel('Source password').fill('old-pw');
+		await dialog.getByRole('textbox', { name: 'Mailbox address in the tenant' }).fill('ann@contoso.example');
+		await dialog.getByTestId('new-submit').click();
+		await expect(dialog).toHaveCount(0);
+		const panel = page.getByTestId('job-panel');
+		await expect(panel.getByTestId('step-to')).toContainText('Destination: tenant Contoso, mailbox ann@contoso.example');
+		const ann = (await state(page)).accounts.find((a: { email: string }) => a.email === 'ann@contoso.example');
+		expect(ann.target).toMatchObject({ kind: 'm365_graph', connection: { id: 1, name: 'Contoso' }, config: { mailbox: 'ann@contoso.example' } });
+		expect(ann.has_password).toBe(false);
+		// The route dialog says where it goes, and keeps it there.
+		await panel.getByTestId('account-route').click();
+		const route = page.getByRole('dialog');
+		await expect(route.getByTestId('route-target-disclosure')).toContainText('Destination: tenant Contoso, mailbox ann@contoso.example');
+	});
+
+	test('Grant write access: a tenant connected read only gains the write permissions on the same app', async ({ page }) => {
+		await ready(page, '/servers');
+		await addTenant(page);
+		const dialog = page.getByRole('dialog');
+		await dialog.getByTestId('source-name').fill('Fabrikam');
+		await expect(dialog.getByTestId('provision-access')).toHaveValue('read');
+		await dialog.getByTestId('provision-connect').click();
+		await expect(dialog.getByTestId('provision-done')).toBeVisible({ timeout: 20_000 });
+		await dialog.getByTestId('provision-close').click();
+		const item = page.locator('[data-source="Fabrikam"]');
+		await expect(item.getByTestId('source-access')).toHaveText('Read only');
+		await item.getByRole('button', { name: 'Actions for Fabrikam' }).click();
+		await page.getByRole('menuitem', { name: 'Grant write access' }).click();
+		const grant = page.getByRole('dialog');
+		await expect(grant).toContainText('No new app, no new secret');
+		await expect(grant.getByTestId('provision-code')).toHaveText('ABCD-EFGH');
+		await expect(grant.getByTestId('provision-done')).toHaveText('Write access granted', { timeout: 20_000 });
+		await grant.getByTestId('provision-close').click();
+		await expect(item.getByTestId('source-access')).toHaveText('Read and write');
+		expect((await state(page)).provisionCalls.at(-1)).toMatchObject({ grant: true, connectionId: 2 });
 	});
 
 	test('phone: no horizontal scroll', async ({ page }) => {

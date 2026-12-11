@@ -10,7 +10,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { Account } from '../../lib/api/types.ts';
-	import { currentResult } from '../../lib/logic/accounts.ts';
+	import { currentResult, testProbes } from '../../lib/logic/accounts.ts';
 	import { endpointSummary } from '../../lib/logic/connector.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
@@ -30,11 +30,7 @@
 	const testable = $derived(!!account && sourceTestable(account));
 	const source = $derived(testable ? sourceProbes.get(accountId) : undefined);
 	const sourceLabel = $derived(account ? (endpointSummary(connectors.list, account.source, 'source')?.label ?? '') : '');
-	const PROTOCOLS = [
-		{ key: 'imap', name: 'IMAP' },
-		{ key: 'caldav', name: 'CalDAV' },
-		{ key: 'carddav', name: 'CardDAV' }
-	] as const;
+	const PROTOCOLS = $derived(result ? testProbes(result, m.migrations_test_tenant()) : []);
 
 	function retest() {
 		data.test([accountId]);

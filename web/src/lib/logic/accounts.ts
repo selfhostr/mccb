@@ -26,7 +26,17 @@ export function currentResult(account: Pick<Account, 'status' | 'last_test_resul
 }
 
 export function testPassed(result: TestResult): boolean {
-	return [result.imap, result.caldav, result.carddav].every((r) => !r || r.ok);
+	return [result.imap, result.caldav, result.carddav, result.target].every((r) => !r || r.ok);
+}
+
+/** The probes a test result shows: IMAP, CalDAV, CardDAV; a mailbox written to a tenant: the tenant alone. */
+export function testProbes(result: TestResult, tenantName: string): { key: 'imap' | 'caldav' | 'carddav' | 'target'; name: string }[] {
+	if (result.target) return [{ key: 'target', name: tenantName }];
+	return [
+		{ key: 'imap', name: 'IMAP' },
+		{ key: 'caldav', name: 'CalDAV' },
+		{ key: 'carddav', name: 'CardDAV' }
+	];
 }
 
 export function needsAttention(account: Account, job: Job | undefined): boolean {

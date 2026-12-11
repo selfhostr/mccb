@@ -35,6 +35,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { AccountStatus, TestResult } from '../../lib/api/types.ts';
+	import { testProbes } from '../../lib/logic/accounts.ts';
 	import type { TestPhase } from '../../lib/logic/testrun.ts';
 	import { testLook } from '../../lib/status.ts';
 	import Plate from '../../lib/ui/Plate.svelte';
@@ -53,11 +54,7 @@
 
 	const look = $derived(phase ? testLook(phase) : null);
 
-	const PROTOCOLS = [
-		{ key: 'imap', name: 'IMAP' },
-		{ key: 'caldav', name: 'CalDAV' },
-		{ key: 'carddav', name: 'CardDAV' }
-	] as const;
+	const PROTOCOLS = $derived(result ? testProbes(result, m.migrations_test_tenant()) : []);
 </script>
 
 <span class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
