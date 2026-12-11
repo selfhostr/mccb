@@ -19,6 +19,9 @@ MAIL, CALENDAR, CONTACTS, TASKS = "mail", "calendar", "contacts", "tasks"
 # first words of the error of an item a target did not even send (a collection refusing every item in a row): the
 # runner records it on the item without a log line of its own, and says it once for the collection
 NOT_SENT = "not_sent: "
+# first words of the error of an item a target refused to write because a resource of its name is already there and an
+# add-only session (fill missing) never writes over one: the runner records it as present (skipped), not as an error
+PRESENT_ON_TARGET = "present_on_target: "
 ITEM_KINDS = (MAIL, CALENDAR, CONTACTS, TASKS)
 
 # capabilities (declared in the catalogue, read by the runner and the UI; unknown ones are simply displayed)
@@ -37,6 +40,8 @@ CAP_UPDATE = "update"                # target: update() rewrites one of OUR item
 CAP_SET_FLAGS = "set_flags"          # target: set_flags() changes the flags of one of OUR mails
 CAP_MOVE = "move"                    # target: move() moves one of OUR mails to another folder of the target
 CAP_INVENTORY = "inventory"          # target: inventory() lists OUR items of a folder (needed by every mirror write)
+# fill missing (docs/fill-missing.md): the target lists header-level keys of EVERY item, read only, without bodies
+CAP_INDEX = "index"                  # target: index_folders() + index() (app/server/fillmatch.py compares them)
 
 # keyword put on a mail the mirror deleted (moved to the trash or flagged \Deleted): finds them again to undo
 MIRROR_DELETED_FLAG = "$MccbMirrorDeleted"
@@ -164,12 +169,31 @@ class RemoteItem:
     version: str | None = None    # etag or equivalent, when the target has one
 
 
+@dataclass
+class IndexEntry:
+    """One item of the target as index() sees it: the keys fill missing compares (app/server/fillmatch.py), no body.
+    Built with the helpers of fillmatch (mail_entry, event_entry, contact_entry, entry_from_header...), which
+    normalise every field the same way for the source and the target."""
+    folder: str                   # the target folder it is in (a name index_folders() gave, or a plan name)
+    kind: str = MAIL
+    message_id: str | None = None  # mail: normalised Message-ID, None without one (or a generated one)
+    date: float | None = None     # mail: Date header (sent time), UTC timestamp
+    sender: str | None = None     # mail: From address, lower case
+    subject: str = ""             # mail: decoded subject; event: SUMMARY; contact: FN. Whitespace folded, casefolded
+    import_id: str | None = None  # the X-PST-Import-Id it carries ("<namespace-key>"), when it carries one
+    uid: str | None = None        # event / contact: UID (+ "|" RECURRENCE-ID for a lone occurrence)
+    start: str | None = None      # event: DTSTART normalised ("2024-03-05T10:00Z", or "2024-03-05" all day)
+    emails: tuple[str, ...] = ()  # contact: e-mail addresses, lower case, sorted
+    label: str = ""               # for the report only: the subject (or summary, name) as read, cut
+    resource: str | None = None   # DAV: the resource name it is stored under, case folded (a PUT of it lands on it)
+
+
 # epochs meaning "these keys cannot be trusted for deletions" (a folder renamed or moved, an unverified identity)
 UNSTABLE_EPOCHS = ("renamed-or-moved", "unverified")
 
-# the only Source methods the mirror calls (app/server/mirror.py wraps the source so that nothing else can be reached)
+# the only Source methods the mirror and fill missing call (mirror.ReadOnlySource: nothing else can be reached)
 READ_ONLY_SOURCE_METHODS = frozenset({"open", "close", "folders", "iter_items", "fetch", "mirror_listing", "key_epoch",
-                                      "exists"})
+                                      "exists", "header_fields"})
 
 
 class Source(abc.ABC):
@@ -221,6 +245,12 @@ class Source(abc.ABC):
         exact: an estimate says approx=True."""
         return None
 
+    def header_fields(self, folder: SourceFolder, items: list[SourceItem]) -> dict[str, bytes] | None:
+        """Fill missing: {key: the MESSAGE-ID, DATE, FROM, SUBJECT and X-PST-IMPORT-ID header lines} of these mails
+        of the folder, read without their bodies and without altering the source. None: this source cannot (the
+        runner then reads each item with fetch()). A key left out of the answer is read with fetch() too."""
+        return None
+
     def read_rules(self) -> list[dict]:
         """Mail rules as sieve.py expects them. Only for sources declaring CAP_RULES, called after open()."""
         return []
@@ -262,6 +292,12 @@ class TargetSession(abc.ABC):
     @abc.abstractmethod
     def close(self) -> None:
         """Never raises."""
+
+    # set by a read-only use (a fill missing dry run, FillReadOnly): planning must not create anything (the DAV
+    # discovery creates a default collection when the account has none, unless this is set)
+    no_create = False
+    # set by a fill missing apply: never write over an item already there (DAV: If-None-Match only, see DavSession)
+    add_only = False
 
     def ensure(self) -> None:
         if not self.connected:
@@ -312,6 +348,18 @@ class TargetSession(abc.ABC):
     def has_folder(self, name: str) -> bool | None:
         """After plan_folders: does this folder already exist? None when the target cannot tell (dry run only)."""
         return None
+
+    # ---- fill missing (CAP_INDEX). READ ONLY: lists what the target holds, mccb's items and everything else.
+    def index_folders(self, kind: str) -> list[str]:
+        """Every folder (mail) or collection (calendar, contacts) of the target holding items of `kind`, as names
+        index() accepts, trash and junk included: a mail moved anywhere after a migration is still present."""
+        raise ConnectorError("this target cannot list what it holds (fill missing)", ConnectorError.CONFIG)
+
+    def index(self, folder: str, kind: str) -> list[IndexEntry]:
+        """Header-level keys of EVERY item of the folder (not only mccb's), without bodies: mail by Message-ID,
+        Date, From, Subject and import id; events by UID, SUMMARY and DTSTART; contacts by UID, FN and e-mails. A
+        folder that does not exist answers []. Never marks anything read. (CAP_INDEX)"""
+        raise ConnectorError("this target cannot list what it holds (fill missing)", ConnectorError.CONFIG)
 
     # ---- mirror. Every method below acts on ONE item mccb wrote itself (found by inventory()), never on another.
     def inventory(self, folder: str, namespace: str, names: set[str] | None = None) -> dict[str, list[RemoteItem]]:
@@ -399,10 +447,11 @@ def subject_of(raw: bytes) -> str:
 
 
 __all__ = [
-    "CALENDAR", "CAP_DELETE", "CAP_FLAGS", "CAP_FOLDERS", "CAP_INCREMENTAL", "CAP_INTERNAL_DATE", "CAP_INVENTORY",
+    "CALENDAR", "CAP_DELETE", "CAP_FLAGS", "CAP_FOLDERS", "CAP_INCREMENTAL", "CAP_INDEX", "CAP_INTERNAL_DATE", "CAP_INVENTORY",
     "CAP_MIRROR", "CAP_MOVE", "CAP_PARALLEL", "CAP_QUOTA", "CAP_READBACK", "CAP_RULES", "CAP_SET_FLAGS", "CAP_UPDATE",
     "CONTACTS", "Changes", "ConnectorError", "DELETE_HARD", "DELETE_SOFT", "DELETE_TRASH", "FetchedItem", "FolderPlan",
-    "IMPORT_HEADER", "ITEM_KINDS", "Listing", "UNSTABLE_EPOCHS", "MAIL", "MIRROR_DELETED_FLAG", "OutgoingItem", "READ_ONLY_SOURCE_METHODS",
+    "IMPORT_HEADER", "IndexEntry", "ITEM_KINDS", "Listing", "UNSTABLE_EPOCHS", "MAIL", "MIRROR_DELETED_FLAG", "OutgoingItem",
+    "PRESENT_ON_TARGET", "READ_ONLY_SOURCE_METHODS",
     "RemoteItem", "Source", "SourceFolder", "SourceItem", "TASKS", "Target", "TargetSession", "stamp_import_id",
     "subject_of",
 ]

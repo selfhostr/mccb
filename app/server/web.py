@@ -20,6 +20,7 @@ from . import crash, csvaccounts, csvimport, db, mailbox_size, planning, preview
 from .api_connectors import router as connectors_router
 from .api_planning import router as planning_router
 from .api_dedup import router as dedup_router
+from .api_fill import router as fill_router
 from .api_repair import router as repair_router
 from .api_sources import router as sources_router
 from .api_tokens import router as tokens_router
@@ -586,12 +587,21 @@ app.include_router(intake_router)
 
 
 # ======================================================================= jobs
+class FillIn(BaseModel):
+    scope: str = Field("mailbox", pattern="^(mailbox|folder)$")
+    into: str = Field("original", pattern="^(original|recovered)$")
+    recovered_folder: str | None = Field(None, max_length=120)
+    before: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    after: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    tolerance: int = Field(5, ge=0, le=3600)
+
+
 class RunIn(BaseModel):
     account_ids: list[int]
     # optional: a named batch groups the jobs started together (GET /api/batches); mode "delta" is the final resync
     # (what arrived since the previous pass); priority: higher runs first among the queued jobs
     name: str | None = Field(None, max_length=120)
-    mode: str = Field("full", pattern="^(full|delta|mirror)$")
+    mode: str = Field("full", pattern="^(full|delta|mirror|fill)$")
     priority: int = 0
     # mode "mirror" only (docs/planning.md "Mirror"): dry_run (the default) computes and writes nothing
     dry_run: bool = True
@@ -601,10 +611,26 @@ class RunIn(BaseModel):
     min_delete_count: int | None = Field(None, ge=0)
     # folder keys (as named by a source_empty block) whose empty listing is accepted: their items are deleted
     allow_empty_folders: list[Annotated[str, Field(max_length=1024)]] = Field(default_factory=list, max_length=1000)
+    # mode "fill" only (docs/fill-missing.md): dry_run (the default) compares and writes nothing
+    fill: FillIn | None = None
 
 
 @app.post("/api/runs")
 def create_runs(body: RunIn, request: Request):
+    if body.mode == "fill":
+        from . import fill
+        f = body.fill or FillIn()
+        try:
+            opts = fill.Options(f.scope, f.into, f.recovered_folder or "", f.before, f.after, f.tolerance)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        if not body.dry_run:
+            via = getattr(request.state, "via", "session")
+            who = f"token {getattr(request.state, 'token_prefix', '?')}" if via == "token" else "session"
+            log.warning("AUDIT fill missing requested: accounts=%s %s via=%s from=%s", list(body.account_ids),
+                        " ".join(f"{k}={v}" for k, v in opts.view().items()), who,
+                        request.client.host if request.client else "?")
+        return fill.start(body.account_ids, opts, body.dry_run, body.name, body.priority)
     if body.mode == "mirror":
         from . import mirror
         opts = mirror.Options(body.max_delete_percent, body.allow_large_delete, body.min_delete_count,
@@ -700,6 +726,10 @@ def stop_job(jid: int):
 
 def _requeue(jid: int, mode: str) -> dict:
     r = _job_or_404(jid)
+    if r["mode"] == "fill":
+        # a fill missing job stays one: a full or errors-only run of this mailbox would copy everything the target
+        # already holds from another tool. It compares again and writes what is still missing (dry run: nothing).
+        mode = "fill"
     if r["status"] not in repo.JOB_FINAL:
         raise HTTPException(409, f"job still active ('{r['status']}')")
     if db.q1("SELECT id FROM jobs WHERE account_id=? AND id<>? AND status IN ('queued','running','paused','stopping')",
@@ -708,7 +738,8 @@ def _requeue(jid: int, mode: str) -> dict:
     db.ex("UPDATE jobs SET status='queued', mode=?, error=NULL, finished_at=NULL, phase='precheck', pause_reason=NULL "
           "WHERE id=?", (mode, jid))
     crash.reset_crashes(jid)  # new rerun: "retry errors" retries the "libpff crash" items once
-    repo.log(jid, "Rerun (errors only)" if mode == "errors" else "Full rerun (already imported items skipped)")
+    repo.log(jid, "Rerun (errors only)" if mode == "errors" else "Fill missing again (compared afresh)" if mode == "fill"
+             else "Full rerun (already imported items skipped)")
     return repo.get_job(jid)  # type: ignore[return-value]
 
 
@@ -805,6 +836,7 @@ async def _prune_events() -> None:
 
 
 app.include_router(connectors_router)  # before the /api catch-all below
+app.include_router(fill_router)
 app.include_router(planning_router)
 app.include_router(repair_router)
 app.include_router(dedup_router)

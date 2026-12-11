@@ -16,7 +16,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from . import registry
-from .base import (CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INTERNAL_DATE, CAP_INVENTORY, CAP_MIRROR,
+from .base import (CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INDEX, CAP_INTERNAL_DATE, CAP_INVENTORY,
+                   CAP_MIRROR,
                    CAP_MOVE, CAP_PARALLEL, CAP_QUOTA, CAP_READBACK, CAP_SET_FLAGS, CAP_UPDATE, CONTACTS, DELETE_HARD,
                    DELETE_SOFT, DELETE_TRASH, IMPORT_HEADER, MAIL, MIRROR_DELETED_FLAG, Changes, ConnectorError,
                    FetchedItem, FolderPlan, Listing, OutgoingItem, RemoteItem, Source, SourceFolder, SourceItem, Target,
@@ -839,7 +840,7 @@ class JmapSession(TargetSession):
         position = 0
         while True:
             got = c.api([("Email/query", {"accountId": acc, "filter": {"inMailbox": box}, "position": position,
-                                          "limit": page}, "q"),
+                                          "limit": page, "calculateTotal": True}, "q"),
                          ("Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                                         "properties": props}, "g")], [CORE, CAP_MAIL])
             ids = got["q"][1].get("ids") or []
@@ -1121,6 +1122,64 @@ class JmapSession(TargetSession):
                 return {"used": int(q.get("used") or 0), "limit": int(q["hardLimit"])}
         return None
 
+    # -- fill missing (CAP_INDEX): every mail of a mailbox, every card of a book, whoever wrote them. Read only.
+    def index_folders(self, kind: str) -> list[str]:
+        """Every mailbox (as the "/" path plan_folders() gives), views such as All Mail left out; every address book
+        (BOOK_PREFIX + its name)."""
+        if kind == CONTACTS:
+            if not self.contacts_account:
+                self._c()
+            if not self.contacts_account:
+                return []
+            r = self._call([("AddressBook/get", {"accountId": self.contacts_account, "ids": None}, "a")],
+                           [CORE, CAP_CONTACTS])["a"][1]
+            return [BOOK_PREFIX + (b.get("name") or b["id"]) for b in r.get("list") or []]
+        paths = self._load_boxes()
+        return ["/".join(paths[i]) for i, b in self._boxes.items()
+                if i in paths and (b.get("role") or "").lower() not in SKIP_ROLES]
+
+    def index(self, folder: str, kind: str) -> list:
+        from ..server import fillmatch
+        out = []
+        if folder.startswith(BOOK_PREFIX):
+            book = self._book(folder[len(BOOK_PREFIX):])
+            if not book:
+                return out
+            for rec in self._book_cards(book, None):
+                res = jscontact_to_vcard(rec)
+                if res is None:
+                    continue  # a group: not a person
+                got = fillmatch.entry_from_object(folder, CONTACTS, res[0].encode("utf-8"))
+                if got is not None:
+                    out.append(got)
+            return out
+        parts = [p for p in folder.split("/") if p]
+        box = self._find_box(parts) or self._find_box(parts, refresh=True)
+        if box is None:
+            return out
+        acc, c = self._mail(), self._c()
+        prop = f"header:{IMPORT_HEADER}:asText:all"
+        props = ["id", "messageId", "sentAt", "receivedAt", "from", "subject", prop]
+        page, position = c.page_size(), 0
+        while True:
+            got = c.api([("Email/query", {"accountId": acc, "filter": {"inMailbox": box}, "position": position,
+                                          "limit": page, "calculateTotal": True}, "q"),
+                         ("Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                                        "properties": props}, "g")], [CORE, CAP_MAIL])
+            ids = got["q"][1].get("ids") or []
+            for rec in got["g"][1].get("list") or []:
+                mids = rec.get("messageId") or []
+                sender = ((rec.get("from") or [{}])[0] or {}).get("email")
+                marks = [str(v).strip() for v in rec.get(prop) or [] if str(v).strip()]
+                out.append(fillmatch.mail_entry(folder, f"<{mids[0]}>" if mids else None,
+                                                rec.get("sentAt") or rec.get("receivedAt"), sender, rec.get("subject"),
+                                                marks[0] if marks else None))
+            position += len(ids)
+            total = got["q"][1].get("total")
+            # a server may cap a page below the limit asked: only the total says the end (RFC 8620 5.5)
+            if not ids or (total is not None and position >= int(total)) or (total is None and len(ids) < page):
+                return out
+
     def info(self) -> dict:
         c = self._c()
         return {"jmap": {"username": c.session.get("username"), "mail": bool(self.mail_account),
@@ -1129,7 +1188,7 @@ class JmapSession(TargetSession):
 
 class JmapTarget(Target):
     capabilities = frozenset({CAP_FOLDERS, CAP_FLAGS, CAP_INTERNAL_DATE, CAP_QUOTA, CAP_PARALLEL, CAP_READBACK,
-                              CAP_INVENTORY, CAP_DELETE, CAP_UPDATE, CAP_SET_FLAGS, CAP_MOVE})
+                              CAP_INVENTORY, CAP_DELETE, CAP_UPDATE, CAP_SET_FLAGS, CAP_MOVE, CAP_INDEX})
 
     def __init__(self, config: dict, secrets: dict, ctx: dict | None = None):
         self.config = config

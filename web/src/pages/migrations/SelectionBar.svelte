@@ -6,6 +6,7 @@
 	import Ban from '@lucide/svelte/icons/ban';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import GitCompareArrows from '@lucide/svelte/icons/git-compare-arrows';
+	import ListPlus from '@lucide/svelte/icons/list-plus';
 	import Pause from '@lucide/svelte/icons/pause';
 	import Pencil from '@lucide/svelte/icons/pencil';
 	import Play from '@lucide/svelte/icons/play';
@@ -28,6 +29,7 @@
 		ontest: () => void;
 		onimport: () => void;
 		onmirror: () => void;
+		onfill: () => void;
 		onedit: () => void;
 		ondelete: () => void;
 		onclear: () => void;
@@ -36,7 +38,7 @@
 		besidePanel: boolean;
 	}
 
-	let { targets, hidden, testing, jobActions, busy, onjob, ontest, onimport, onmirror, onedit, ondelete, onclear, ondropHidden, besidePanel }: Props = $props();
+	let { targets, hidden, testing, jobActions, busy, onjob, ontest, onimport, onmirror, onfill, onedit, ondelete, onclear, ondropHidden, besidePanel }: Props = $props();
 
 	const LABEL = $derived<Record<BulkJobAction, string>>({
 		pause: m.jobs_action_pause(),
@@ -68,6 +70,7 @@
 				<Button variant={action === 'stop' ? 'danger' : 'secondary'} icon={ICON[action]} loading={busy === action} disabled={busy != null} onclick={() => onjob(action)} data-testid={`bulk-${action}`}>{LABEL[action]}</Button>
 			{/each}
 			<Button icon={GitCompareArrows} disabled={!targets} onclick={onmirror} data-testid="bulk-mirror">{m.migrations_mirror_resync()}</Button>
+			<Button icon={ListPlus} disabled={!targets} onclick={onfill} data-testid="bulk-fill">{m.migrations_fill_action()}</Button>
 			<Button variant="primary" icon={Play} disabled={!targets} onclick={onimport}>{m.migrations_bar_import()}</Button>
 			<IconButton icon={X} label={m.migrations_bar_clear()} onclick={onclear} />
 		</div>

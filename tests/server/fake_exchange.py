@@ -35,6 +35,63 @@ def utc_text(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _mime_header(mime: bytes) -> dict[str, str]:
+    """Decoded Message-ID, Date (UTC text), From address and Subject of a MIME message, as Exchange keeps them."""
+    from email import policy
+    from email.parser import BytesHeaderParser
+    from email.utils import parseaddr, parsedate_to_datetime
+    msg = BytesHeaderParser(policy=policy.default).parsebytes(mime)
+    out: dict[str, str] = {}
+    if msg["Message-ID"]:
+        out["mid"] = str(msg["Message-ID"]).strip()
+    if msg["Subject"] is not None:
+        out["subject"] = str(msg["Subject"])
+    if msg["From"]:
+        out["from"] = parseaddr(str(msg["From"]))[1]
+    if msg["Date"]:
+        try:
+            out["date"] = utc_text(parsedate_to_datetime(str(msg["Date"])))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _graph_fields(mime: bytes) -> dict:
+    """What Graph derives from an imported MIME: internetMessageId, subject, from, sentDateTime."""
+    h = _mime_header(mime)
+    out: dict = {}
+    if "mid" in h:
+        out["internetMessageId"] = h["mid"]
+    if "subject" in h:
+        out["subject"] = h["subject"]
+    if "from" in h:
+        out["from"] = {"emailAddress": {"address": h["from"], "name": ""}}
+    if "date" in h:
+        out["sentDateTime"] = h["date"]
+    return out
+
+
+def _mime_fields(el: ET.Element) -> None:
+    """What EWS derives from the MimeContent of a created message (InternetMessageId, Subject, From, DateTimeSent)."""
+    text = el.findtext(t("MimeContent"))
+    if not text:
+        return
+    h = _mime_header(base64.b64decode(text))
+    at = list(el).index(el.find(t("MimeContent"))) + 1  # right after it: what was sent keeps its own order
+    added = []
+    for name, key in (("Subject", "subject"), ("InternetMessageId", "mid"), ("DateTimeSent", "date")):
+        if key in h and el.find(t(name)) is None:
+            x = ET.Element(t(name))
+            x.text = h[key]
+            added.append(x)
+    if "from" in h and el.find(t("From")) is None:
+        x = ET.Element(t("From"))
+        ET.SubElement(ET.SubElement(x, t("Mailbox")), t("EmailAddress")).text = h["from"]
+        added.append(x)
+    for i, x in enumerate(added):
+        el.insert(at + i, x)
+
+
 # ------------------------------------------------------------------ EWS
 WELL_KNOWN = ("msgfolderroot", "inbox", "sentitems", "drafts", "deleteditems", "junkemail", "outbox", "calendar", "contacts",
               "tasks")
@@ -287,6 +344,8 @@ class FakeEws:
             rid = f"created{self.next_id}"
             self.next_id += 1
             el.insert(0, ET.Element(t("ItemId"), {"Id": rid, "ChangeKey": "ck"}))
+            if el.tag == t("Message"):
+                _mime_fields(el)
             self.items[rid] = {"folder": parent, "el": el, "attrs": dict(body.attrib)}
             tag = el.tag.rsplit("}", 1)[-1]
             parts.append('<m:CreateItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>'
@@ -598,7 +657,7 @@ class FakeGraph:
         rid = self.new_id("msg")
         now = "2026-11-06T10:00:00Z"
         self.messages[rid] = {"id": rid, "parentFolderId": fid, "mime": mime, "isDraft": draft, "isRead": True,
-                              "receivedDateTime": now, "flag": {"flagStatus": "notFlagged"}}
+                              "receivedDateTime": now, "flag": {"flagStatus": "notFlagged"}, **_graph_fields(mime)}
         return httpx.Response(201, json={k: v for k, v in self.messages[rid].items() if k != "mime"})
 
     def add_message(self, fid: str, mime: bytes, **fields) -> str:

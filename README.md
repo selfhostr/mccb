@@ -29,6 +29,7 @@ Open `http://<host>:22362` and sign in with the printed password (shown once). P
 - **Built for batches.** Add mailboxes one by one or by CSV, run them all, read one report per mailbox.
 - **Built for big sources.** Resumable uploads, a drop folder, server-side fetch, preview and dry run.
 - **Safe to interrupt.** Pause, stop, crash or restart: a resume checks the target and never duplicates an item.
+- **Fill missing.** Compare a source with a mailbox another tool migrated, list what it lacks, add only that: [fill missing](docs/fill-missing.md).
 - **Plan and control.** Folder mapping, date and size filters, allowed hours, bandwidth limit, final resync: [planning](docs/planning.md).
 - **Command line.** `mccb` uploads with resume, plans, runs and watches with API tokens: [cli](docs/cli.md).
 - **Notifications.** ntfy, webhook or e-mail when a migration finishes: [notifications](docs/notifications.md).

@@ -9,6 +9,9 @@
     mccb watch 57
     mccb upload /volume1/mail/jane.pst --account 12 --wait
     mccb plan 12 13            # dry run
+    mccb fill 12 --before 2026-11-30 --watch   # fill missing: compare only
+    mccb missing 58 --csv > missing.csv        # what it found missing
+    mccb fill-apply 58 --watch                 # then write the missing items
 
 The token is created in the web interface (Settings) or with POST /api/tokens, and shown once. Exit codes of
 `watch` and `run --watch`: 0 done, 1 done with errors, 2 failed, 3 stopped, 130 interrupted. Other commands:
@@ -210,6 +213,76 @@ def cmd_plan(api: Api, a) -> int:
     return 0 if not t["error"] else 4
 
 
+def _fill_line(job: dict) -> str:
+    f = job.get("fill") or {}
+    parts = []
+    for kind, k in (f.get("kinds") or {}).items():
+        part = f"{kind}: {k['missing']} missing of {k['source']} ({k['present']} present"
+        if k.get("filtered"):
+            part += f", {k['filtered']} left out"
+        if k.get("unreadable"):
+            part += f", {k['unreadable']} unreadable"
+        part += ")"
+        if not f.get("dry_run", True):
+            part += f", {k['written']} written, {k['errors']} error(s)"
+        parts.append(part)
+    return "; ".join(parts)
+
+
+def _fill_finish(api: Api, jobs: list, a) -> int:
+    if not a.watch:
+        return 0
+    worst = 0
+    for j in jobs:
+        worst = max(worst, watch(api, j["id"], a.interval))
+        done = api.call("GET", "/api/jobs/%d" % j["id"])
+        print(f"job {j['id']}: {_fill_line(done)}")
+    return worst
+
+
+def cmd_fill(api: Api, a) -> int:
+    """Fill missing: a dry run by default (compares, writes nothing); --apply writes the missing items."""
+    opts = {"scope": a.scope, "into": "recovered" if a.recovered or a.recovered_folder else "original"}
+    for k in ("before", "after", "recovered_folder"):
+        if getattr(a, k):
+            opts[k] = getattr(a, k)
+    out = api.call("POST", "/api/runs", {"account_ids": a.accounts, "mode": "fill", "dry_run": not a.apply,
+                                         "fill": opts})
+    for acc in out["accounts"]:
+        who = acc.get("email") or acc["account_id"]
+        if acc.get("job_id"):
+            print(f"{who}: job {acc['job_id']}" + (" (dry run)" if not a.apply else ""))
+        for b in acc.get("blocked") or []:
+            print(f"{who}: refused, {b['code']}: {b['message']}", file=sys.stderr)
+        for n in acc.get("notes") or []:
+            print(f"{who}: note, {n['message']}")
+    if not out["jobs"]:
+        return 4
+    return _fill_finish(api, out["jobs"], a)
+
+
+def cmd_fill_apply(api: Api, a) -> int:
+    job = api.call("POST", f"/api/jobs/{a.job}/fill-apply")
+    print(f"job {job['id']}: writes the items job {a.job} found missing (compared again first)")
+    return _fill_finish(api, [job], a)
+
+
+def cmd_missing(api: Api, a) -> int:
+    if a.csv:
+        sys.stdout.write(str(api.call("GET", f"/api/jobs/{a.job}/missing.csv")).lstrip("\ufeff"))
+        return 0
+    offset = 0
+    while True:
+        got = api.call("GET", f"/api/jobs/{a.job}/missing?offset={offset}&limit=500")
+        for x in got["items"]:
+            when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(x["date"])) if x.get("date") else "-"
+            print(f"{x['kind']}\t{x['folder']}\t{when}\t{x.get('sender') or ''}\t{x.get('subject') or ''}"
+                  f"\t{x['status']}")
+        offset += len(got["items"])
+        if not got["items"] or offset >= got["total"]:
+            return 0
+
+
 def chunk_sha(path: str, n: int, size: int) -> tuple[bytes, str]:
     with open(path, "rb") as f:
         f.seek(n * size)
@@ -299,6 +372,27 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("accounts", type=int, nargs="+", metavar="ACCOUNT_ID")
     pl.add_argument("--json", action="store_true")
     pl.set_defaults(fn=cmd_plan)
+    fl = sub.add_parser("fill", help="fill missing: compare a source with what its target holds, add what lacks")
+    fl.add_argument("accounts", type=int, nargs="+", metavar="ACCOUNT_ID")
+    fl.add_argument("--apply", action="store_true", help="write the missing items (default: dry run, writes nothing)")
+    fl.add_argument("--scope", choices=("mailbox", "folder"), default="mailbox",
+                    help="mailbox: present anywhere in the target (default); folder: in the folder it maps to")
+    fl.add_argument("--before", metavar="YYYY-MM-DD", help="only items dated before this day (UTC)")
+    fl.add_argument("--after", metavar="YYYY-MM-DD", help="only items dated from this day on (UTC)")
+    fl.add_argument("--recovered", action="store_true", help='write below "Recovered items YYYY-MM-DD"')
+    fl.add_argument("--recovered-folder", metavar="NAME", help="write below this folder instead")
+    fl.add_argument("--watch", action="store_true", help="wait for the jobs and print what they found")
+    fl.add_argument("--interval", type=float, default=2.0)
+    fl.set_defaults(fn=cmd_fill)
+    fa = sub.add_parser("fill-apply", help="write the items a fill dry run found missing")
+    fa.add_argument("job", type=int, metavar="JOB_ID")
+    fa.add_argument("--watch", action="store_true")
+    fa.add_argument("--interval", type=float, default=2.0)
+    fa.set_defaults(fn=cmd_fill_apply)
+    mi = sub.add_parser("missing", help="the items a fill job found missing (tab separated, or --csv)")
+    mi.add_argument("job", type=int, metavar="JOB_ID")
+    mi.add_argument("--csv", action="store_true")
+    mi.set_defaults(fn=cmd_missing)
     u = sub.add_parser("upload", help="send a PST file (resumable); run it again to continue")
     u.add_argument("file")
     u.add_argument("--account", type=int, help="link the PST to this mailbox once it is valid")
