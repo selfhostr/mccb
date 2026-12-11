@@ -67,13 +67,18 @@ def _keep_link(ex, src: dict) -> dict | None:
     return {k: v for k, v in merged.items() if k not in shared}
 
 
-def apply(server_id: int, rows: list[dict], errors: list[dict]) -> dict:
+def apply(server_id: int, rows: list[dict], errors: list[dict], target_connection=None) -> dict:
+    """`target_connection`: the mailboxes are those of this tenant (server_id is its internal server): no password,
+    each new one is linked to it with its address as mailbox."""
+    from . import target_links
     created = updated = 0
     warnings: list[dict] = []
     for row in rows:
         line = row.get("line")
         ex = db.q1("SELECT * FROM accounts WHERE server_id=? AND email=?", (server_id, row["email"]))
-        if not row["password"] and ex is None:
+        if target_connection is not None:
+            row = {**row, "password": "", "login": ""}
+        elif not row["password"] and ex is None:
             errors.append({"line": line, "msg": f"missing password for {row['email']}"})
             continue
         sets: dict[str, object] = {}
@@ -116,6 +121,12 @@ def apply(server_id: int, rows: list[dict], errors: list[dict]) -> dict:
                 sets["login"] = row["login"]
             updated += 1
             aid = ex["id"]
+        elif target_connection is not None:
+            cur = db.ex("INSERT INTO accounts(server_id,email,login,password_enc,created_at) VALUES (?,?,'',NULL,?)",
+                        (server_id, row["email"], time.time()))
+            aid = cur.lastrowid
+            target_links.link(db.q1("SELECT * FROM accounts WHERE id=?", (aid,)), target_connection, None)
+            created += 1
         else:
             cur = db.ex("INSERT INTO accounts(server_id,email,login,password_enc,created_at) VALUES (?,?,?,?,?)",
                         (server_id, row["email"], row["login"], encrypt(row["password"]), time.time()))

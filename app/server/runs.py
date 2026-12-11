@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..connectors.wiring import source_problem
+from ..connectors.wiring import source_problem, target_problem
 from . import db, repo
 
 
@@ -23,7 +23,7 @@ def create_jobs(account_ids: list[int], name: str | None = None, mode: str = "fu
         if not a["password_enc"] and not a["target_kind"]:
             errors.append({"account_id": aid, "msg": "password missing"})
             continue
-        problem = source_problem(a)
+        problem = source_problem(a) or target_problem(a)
         if problem:
             errors.append({"account_id": aid, "msg": problem})
             continue

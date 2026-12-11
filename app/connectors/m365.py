@@ -1019,6 +1019,26 @@ class GraphSession(TargetSession):
         self.ensure()
         return self.client  # type: ignore[return-value]
 
+    def write_problem(self, item: str) -> str | None:
+        """Why this kind cannot be written, read from the application roles of the access token (None: it can, or
+        the roles cannot be read). Listing the target (fill missing, dry run) needs no write role: not asked then."""
+        roles = token_roles(self.target.token().token())
+        if roles is None:
+            return None
+        need = WRITE_ROLES.get(item)
+        if need is None or need in roles:
+            return None
+        return (f"missing application permission {need}: the tenant can be read, not written. Grant write access to "
+                f"the tenant (Settings, Servers, Grant write access) or add {need} with admin consent")
+
+    def write_notes(self) -> list[str]:
+        """What may go wrong while writing mail, said before the run (never blocks it)."""
+        roles = token_roles(self.target.token().token())
+        if roles is None or self.target.import_mode != "import_mime" or IMPORT_ROLE in roles:
+            return []
+        return [f"the application permission {IMPORT_ROLE} is not granted: import_mime may be refused. If messages "
+                "are refused, grant it or set the mail import of this mailbox to draft"]
+
     def plan_folders(self, folders: list[SourceFolder]) -> dict[str, FolderPlan]:
         return xb.plan(folders, self.target.root)
 
@@ -1689,6 +1709,14 @@ DIRECTORY_ROLES = {
     "settings": (("MailboxSettings.Read", "MailboxSettings.ReadWrite"), "required"),
     "tasks": (("Tasks.Read.All", "Tasks.ReadWrite.All"), "optional"),
 }
+# item kind -> the application role a target needs to write it (docs/exchange.md)
+WRITE_ROLES = {MAIL: "Mail.ReadWrite", CALENDAR: "Calendars.ReadWrite", CONTACTS: "Contacts.ReadWrite",
+               TASKS: "Tasks.ReadWrite.All"}
+IMPORT_ROLE = "Mail-Advanced.ReadWrite.All"  # import_mode import_mime, see docs/exchange.md
+# checks of the tenant test for a destination: (key, role, "target": required when the tenant is a destination)
+WRITE_CHECKS = (("mail_write", WRITE_ROLES[MAIL], "target"), ("calendars_write", WRITE_ROLES[CALENDAR], "optional"),
+                ("contacts_write", WRITE_ROLES[CONTACTS], "optional"), ("tasks_write", WRITE_ROLES[TASKS], "optional"),
+                ("mail_import", IMPORT_ROLE, "optional"))
 AADSTS = {"7000215": "Wrong or expired client secret.", "7000222": "Wrong or expired client secret.",
           "700016": "Unknown client ID in this tenant.", "90002": "Unknown tenant ID.", "900023": "Unknown tenant ID."}
 PROBE_LIMIT = 500           # above this many candidates, mailboxSettings is not asked for each
@@ -1744,8 +1772,11 @@ class GraphDirectory:
         return GraphClient(config, secrets, _shared_token(config, secrets), threading.BoundedSemaphore(MAX_CONCURRENT),
                            tenant=True)
 
-    def check(self, config: dict, secrets: dict) -> dict:
+    def check(self, config: dict, secrets: dict, target: bool = False) -> dict:
+        """Every check of the tenant. With `target` (the tenant is the destination of accounts) the write permissions
+        are checked too, Mail.ReadWrite required. `write`: the tenant can be written (None: unknown), always given."""
         checks: list[dict] = []
+        write: bool | None = None
 
         def add(key: str, ok: bool, msg: str, level: str = "required", missing: list[str] | None = None) -> None:
             c = {"key": key, "ok": ok, "level": level, "msg": msg}
@@ -1776,6 +1807,14 @@ class GraphDirectory:
                     else:
                         add(key, False, f"Missing application permission {accepted[0]} (admin consent needed).",
                             level, [accepted[0]])
+                for key, role, level in WRITE_CHECKS if target else ():
+                    level = "required" if level == "target" else "optional"
+                    if role in roles:
+                        add(key, True, "Granted.", level)
+                    else:
+                        add(key, False, f"Missing application permission {role}, needed to write to the tenant as a "
+                                        "destination (Grant write access, or admin consent).", level, [role])
+                write = WRITE_ROLES[MAIL] in roles
             first = self._probe_users(client, add)
             if first:
                 try:
@@ -1791,7 +1830,7 @@ class GraphDirectory:
                 pass
         finally:
             client.close()
-        out = {"ok": all(c["ok"] for c in checks if c["level"] == "required"), "checks": checks}
+        out = {"ok": all(c["ok"] for c in checks if c["level"] == "required"), "checks": checks, "write": write}
         if name:
             out["tenant_name"] = name
         return out

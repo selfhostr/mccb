@@ -28,7 +28,7 @@ def test_servers_crud(client):
     s = r.json()
     assert set(s) == {"id", "name", "imap_host", "imap_port", "imap_security", "verify_tls", "root_folder",
                       "caldav_url", "carddav_url", "dav_enabled", "workers", "notes", "tuning", "builders",
-                      "last_test", "last_test_result"}
+                      "last_test", "last_test_result", "connection_id"}
     assert s["last_test"] is None and s["last_test_result"] is None
     assert s["carddav_url"] == "https://dav/{email}/"
     sid = s["id"]

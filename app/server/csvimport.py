@@ -67,9 +67,10 @@ def parse(data: bytes) -> tuple[list[dict], list[dict]]:
     return rows, errors
 
 
-def parse_ext(data: bytes) -> tuple[list[dict], list[dict], bool]:
+def parse_ext(data: bytes, need_password: bool = True) -> tuple[list[dict], list[dict], bool]:
     """Like parse, plus whether the header has columns beyond email/password/login. In such a file a blank password
-    is accepted (an export has none): the importer keeps the one of an existing account."""
+    is accepted (an export has none): the importer keeps the one of an existing account. need_password=False: never
+    required (mailboxes of a tenant, whose connection holds the secret)."""
     text = decode_bytes(data)
     delim = sniff_delimiter(text)
     rows, errors = [], []
@@ -104,7 +105,7 @@ def parse_ext(data: bytes) -> tuple[list[dict], list[dict], bool]:
         if not EMAIL_RE.match(email):
             errors.append({"line": lineno, "msg": f"invalid email address: {email!r}"})
             continue
-        if not password and not extra:
+        if not password and not extra and need_password:
             errors.append({"line": lineno, "msg": f"missing password for {email}"})
             continue
         row = {"line": lineno, "email": email, "password": password, "login": login}

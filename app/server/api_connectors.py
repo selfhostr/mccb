@@ -10,8 +10,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..connectors import m365_provision, registry, sieve, wiring
-from ..connectors.base import CAP_RULES, ConnectorError
-from . import db, mailbox_size, planning, repo
+from ..connectors.base import CAP_RULES, MAIL, ConnectorError
+from . import db, mailbox_size, planning, repo, target_links
 from .security import decrypt
 
 router = APIRouter(prefix="/api")
@@ -23,7 +23,7 @@ class EndpointIn(BaseModel):
     config: dict[str, Any] | None = None
     # omitted: kept. {}: cleared. {name: value}: that value replaced, the others kept.
     secrets: dict[str, str] | None = None
-    # PUT /accounts/{id}/source only: read through this source connection (config: the mailbox fields only).
+    # Read through (source) or write to (target) this connection, a tenant (config: the mailbox fields only).
     # Omitted: the account's own settings, any link is dropped.
     connection_id: int | None = None
 
@@ -33,6 +33,8 @@ class ProbeIn(BaseModel):
     config: dict[str, Any] | None = None
     secrets: dict[str, str] | None = None
     account_id: int | None = None  # secrets omitted: those stored for this kind on this account
+    # through this connection (a tenant): config holds the mailbox fields, the rest and the secrets are its own
+    connection_id: int | None = None
 
 
 class ManageSieveIn(BaseModel):
@@ -183,20 +185,36 @@ def get_target(aid: int):
 
 @router.put("/accounts/{aid:int}/target")
 def put_target(aid: int, body: EndpointIn):
-    """Own target of the account (kind null: back to its server). Another mailbox means everything must be sent
-    again, as when the server of an account changes."""
+    """Own target of the account (kind null: back to its server), or a connection (a tenant) it writes to with
+    `connection_id` (config: the mailbox fields only). Another mailbox means everything must be sent again, as when
+    the server of an account changes."""
     r = _account(aid)
     _idle(aid)
-    old = (r["target_kind"], db.jload(r["target_config"], None))
+    srv = db.q1("SELECT connection_id FROM servers WHERE id=?", (r["server_id"],))
+    own_tenant = srv["connection_id"] if srv is not None else None
+    if own_tenant is not None and body.connection_id != own_tenant:
+        raise HTTPException(422, "this mailbox was created for a tenant: its destination stays that tenant "
+                                 "(delete it and create another one to send it elsewhere)")
+    if body.connection_id is not None:
+        if body.secrets:
+            raise HTTPException(422, "the secrets of a linked target are those of its connection")
+        conn = target_links.connection_row(body.connection_id)
+        if body.kind and body.kind != conn["kind"]:
+            raise HTTPException(422, f"this connection is for '{conn['kind']}'")
+        target_links.link(r, conn, body.config)
+        return repo.get_account(aid)
+    old = (r["target_kind"], db.jload(r["target_config"], None), r["target_connection_id"])
     if not body.kind:
-        db.ex("UPDATE accounts SET target_kind=NULL, target_config=NULL, target_secret_enc=NULL WHERE id=?", (aid,))
-        new = (None, None)
+        db.ex("UPDATE accounts SET target_kind=NULL, target_config=NULL, target_secret_enc=NULL, "
+              "target_connection_id=NULL WHERE id=?", (aid,))
+        new = (None, None, None)
     else:
-        current = _stored(r["target_secret_enc"]) if r["target_kind"] == body.kind else {}
+        linked = r["target_connection_id"] is not None
+        current = _stored(r["target_secret_enc"]) if r["target_kind"] == body.kind and not linked else {}
         config, secrets = _validated(body.kind, "target", body.config, current, body.secrets)
-        db.ex("UPDATE accounts SET target_kind=?, target_config=?, target_secret_enc=? WHERE id=?",
-              (body.kind, db.jdump(config), wiring.dump_secrets(secrets), aid))
-        new = (body.kind, config)
+        db.ex("UPDATE accounts SET target_kind=?, target_config=?, target_secret_enc=?, target_connection_id=NULL "
+              "WHERE id=?", (body.kind, db.jdump(config), wiring.dump_secrets(secrets), aid))
+        new = (body.kind, config, None)
     if old != new:
         db.ex("DELETE FROM items WHERE account_id=?", (aid,))
         planning.forget_cursors(aid)
@@ -210,12 +228,27 @@ def test_connector(kind: str, body: ProbeIn):
     if registry.get(kind) is None:
         raise HTTPException(404, "unknown connector")
     current: dict = {}
-    if body.account_id is not None:
-        r = _account(body.account_id)
-        col = "source" if body.role == "source" else "target"
-        if r[f"{col}_kind"] == kind:
-            current = _stored(r[f"{col}_secret_enc"])
-    config, secrets = _validated(kind, body.role, body.config, current, body.secrets)
+    if body.connection_id is not None:
+        conn = target_links.connection_row(body.connection_id)
+        if conn["kind"] != kind:
+            raise HTTPException(422, f"this connection is for '{conn['kind']}'")
+        if body.role == "target":
+            _, own = target_links.linked_config(conn, body.config)
+        else:
+            own = body.config or {}
+        try:
+            config = registry.normalize_config(registry.role_of(kind, body.role),
+                                               {**own, **(db.jload(conn["config"], {}) or {})})
+        except ConnectorError as e:
+            raise HTTPException(422, str(e)) from e
+        secrets = _stored(conn["secret_enc"])
+    else:
+        if body.account_id is not None:
+            r = _account(body.account_id)
+            col = "source" if body.role == "source" else "target"
+            if r[f"{col}_kind"] == kind:
+                current = _stored(r[f"{col}_secret_enc"])
+        config, secrets = _validated(kind, body.role, body.config, current, body.secrets)
     try:
         if body.role == "source":
             with registry.make_source(kind, config, secrets) as src:
@@ -231,6 +264,10 @@ def test_connector(kind: str, body: ProbeIn):
         session = registry.make_target(kind, config, secrets).session()
         try:
             session.connect()
+            check = getattr(session, "write_problem", None)  # read access only (a tenant without write roles)
+            problem = check(MAIL) if check is not None else None
+            if problem:
+                return {"ok": False, "error_kind": ConnectorError.CONFIG, "msg": problem}
             return {"ok": True, "msg": "connection successful", "quota": session.quota(), **session.info()}
         finally:
             session.close()
