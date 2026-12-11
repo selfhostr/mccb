@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Concedere l'accesso in scrittura",
 	"provision_grant_title": "Concedere l'accesso in scrittura a {name}",
 	"provision_grant_text": "Accedete con un amministratore globale del tenant: i permessi di scrittura (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) vengono aggiunti all'app creata in precedenza, con il consenso dell'amministratore. Nessuna nuova app, nessun nuovo segreto.",
-	"provision_granted": "Accesso in scrittura concesso"
+	"provision_granted": "Accesso in scrittura concesso",
+	"migrations_new_row_exists": "Esiste già una casella con questo indirizzo in {destination}.",
+	"files_migrate_use_existing": "Usa questo file per la casella esistente",
+	"files_migrate_use_existing_kept": "Usa questo file per la casella esistente (la cronologia di {file} viene conservata)",
+	"files_migrate_with_file": "Aggiungi a una casella esistente ({count})",
+	"files_migrate_with_file_hint": "Queste caselle hanno già un file: questo diventa la loro origine e la cronologia del file precedente viene conservata.",
+	"files_migrate_with_file_current": "File attuale: {file}",
+	"migrations_new_use_existing": "Usa la casella esistente",
+	"migrations_bulk_tenant": "{count} caselle selezionate sono in un tenant Microsoft 365: server e password non si applicano, e un nuovo dominio rinomina anche la loro casella nel tenant quando era il loro indirizzo.",
+	"targets_root_ask": "Inviare di nuovo tutto sotto la nuova cartella radice?",
+	"targets_root_ask_hint": "La cartella radice nel tenant cambia. Inviare di nuovo tutto copia tutto sotto la nuova radice; conservare la cronologia lascia ciò che è stato inviato dov'è e mette solo i nuovi elementi sotto la nuova radice.",
+	"targets_root_resend": "Invia di nuovo tutto",
+	"targets_root_keep": "Conserva la cronologia, solo nuovi elementi",
+	"migrations_test_warning": "Funziona, con un avviso",
+	"migrations_test_with_warning": "{name}: avviso",
+	"migrations_route_test_warning": "Funziona, con un avviso",
+	"provision_error_app_changed": "L'applicazione creata da Connetti con Microsoft non è più quella usata da questa connessione. Aggiungi a mano i permessi di scrittura all'applicazione in uso.",
+	"migrations_csv_tenant_columns": "Le colonne target_connection (il nome di un tenant) e target_mailbox, come le scrive l'esportazione, inviano una riga a quel tenant."
 }

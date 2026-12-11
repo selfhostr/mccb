@@ -2,12 +2,14 @@
 	/**
 	 * Changes the same things on every selected mailbox: its server, the domain of its address, a common
 	 * password, what is copied. A field left on "keep" changes nothing. One request per mailbox; the ones
-	 * that fail are listed and the others stay changed.
+	 * that fail are listed and the others stay changed. A mailbox in a Microsoft 365 tenant has no server, login nor
+	 * password of its own: those are not sent for it; a new domain renames its tenant mailbox when it was its address.
 	 */
 	import { m } from '#lib/paraglide/messages.js';
 	import { errorText, put } from '../../lib/api/client.ts';
 	import type { Account, AccountOptions, Server } from '../../lib/api/types.ts';
 	import { hasOwnTarget } from '../../lib/logic/connector.ts';
+	import { bulkBody, tenantOf } from '../../lib/logic/destination.ts';
 	import { sourceGaps } from '../../lib/logic/sourceDav.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { data } from '../../lib/stores/data.svelte.ts';
@@ -15,6 +17,7 @@
 	import Dialog from '../../lib/ui/Dialog.svelte';
 	import ErrorNotice from '../../lib/ui/ErrorNotice.svelte';
 	import Field from '../../lib/ui/Field.svelte';
+	import Notice from '../../lib/ui/Notice.svelte';
 	import { toast } from '../../lib/ui/toast.svelte.ts';
 	import NoDavNotice from './NoDavNotice.svelte';
 	import SourceGapNotice from './SourceGapNotice.svelte';
@@ -22,6 +25,7 @@
 	let { ids, onclose }: { ids: number[]; onclose: () => void } = $props();
 
 	const accounts = $derived(ids.map((id) => data.accounts.get(id)).filter((a): a is Account => !!a));
+	const inTenant = $derived(accounts.filter((a) => tenantOf(a) != null).length);
 	const KEYS = ['mail', 'calendar', 'contacts'] as const;
 
 	let serverId = $state('');
@@ -61,18 +65,13 @@
 		busy = true;
 		failures = [];
 		let done = 0;
+		const options: Partial<AccountOptions> = {};
+		for (const k of KEYS) if (content[k]) options[k] = content[k] === 'on';
+		if (mirror) options.mirror = mirror === 'on';
 		for (const a of accounts) {
-			const body: Record<string, unknown> = {};
-			if (serverId) body.server_id = Number(serverId);
-			if (cleanDomain) {
-				body.email = swap(a.email);
-				if (a.login && a.login.includes('@')) body.login = swap(a.login);
-			}
-			if (password) body.password = password;
-			const options: Partial<AccountOptions> = {};
-			for (const k of KEYS) if (content[k]) options[k] = content[k] === 'on';
-			if (mirror) options.mirror = mirror === 'on';
-			if (Object.keys(options).length) body.options = options;
+			const body = bulkBody(a, { serverId: serverId ? Number(serverId) : null, domain: cleanDomain, password, options });
+			// Nothing that applies to it (a server or a password for a mailbox in a tenant): left as it is.
+			if (!body) continue;
 			try {
 				data.upsertAccount(await put<Account>(`/accounts/${a.id}`, body));
 				done++;
@@ -89,6 +88,7 @@
 <Dialog title={m.migrations_bulk_title({ count: accounts.length })} {onclose}>
 	<form id="bulk-form" class="flex flex-col gap-5" onsubmit={submit}>
 		<p class="m-0 text-ink-2">{m.migrations_bulk_hint()}</p>
+		{#if inTenant}<Notice tone="note"><p class="m-0" data-testid="bulk-tenant">{m.migrations_bulk_tenant({ count: inTenant })}</p></Notice>{/if}
 		<Field label={m.migrations_bulk_server()}>
 			<select class="input" bind:value={serverId}>
 				<option value="">{m.migrations_bulk_keep()}</option>

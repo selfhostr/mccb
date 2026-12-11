@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Grant write access",
 	"provision_grant_title": "Grant write access to {name}",
 	"provision_grant_text": "Sign in with a Global Administrator of the tenant: the write permissions (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) are added to the app created before, with admin consent. No new app, no new secret.",
-	"provision_granted": "Write access granted"
+	"provision_granted": "Write access granted",
+	"migrations_new_row_exists": "A mailbox with this address already exists in {destination}.",
+	"files_migrate_use_existing": "Use this file for the existing mailbox",
+	"files_migrate_use_existing_kept": "Use this file for the existing mailbox (the history of {file} is kept)",
+	"files_migrate_with_file": "Add to an existing mailbox ({count})",
+	"files_migrate_with_file_hint": "These mailboxes already have a file: this one becomes their source, and the history of the previous file is kept.",
+	"files_migrate_with_file_current": "Current file: {file}",
+	"migrations_new_use_existing": "Use the existing mailbox",
+	"migrations_bulk_tenant": "{count} selected mailboxes are in a Microsoft 365 tenant: the server and the password do not apply to them, and a new domain also renames their tenant mailbox when it was their address.",
+	"targets_root_ask": "Send everything again under the new root folder?",
+	"targets_root_ask_hint": "The root folder in the tenant changes. Sending everything again copies it all under the new root; keeping the history leaves what was sent where it is and puts only new items under the new root.",
+	"targets_root_resend": "Send everything again",
+	"targets_root_keep": "Keep history, only new items",
+	"migrations_test_warning": "Works, with a warning",
+	"migrations_test_with_warning": "{name}: warning",
+	"migrations_route_test_warning": "Works, with a warning",
+	"provision_error_app_changed": "The application created by Connect with Microsoft is no longer the one this connection uses. Add the write permissions to the application in use by hand.",
+	"migrations_csv_tenant_columns": "The columns target_connection (the name of a tenant) and target_mailbox, as the export writes them, send a line to that tenant."
 }

@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Conceder acesso de escrita",
 	"provision_grant_title": "Conceder acesso de escrita a {name}",
 	"provision_grant_text": "Inicie sessão com um administrador global do tenant: as permissões de escrita (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) são adicionadas à aplicação criada antes, com o consentimento do administrador. Nenhuma aplicação nova, nenhum segredo novo.",
-	"provision_granted": "Acesso de escrita concedido"
+	"provision_granted": "Acesso de escrita concedido",
+	"migrations_new_row_exists": "Já existe uma caixa com este endereço em {destination}.",
+	"files_migrate_use_existing": "Usar este ficheiro para a caixa existente",
+	"files_migrate_use_existing_kept": "Usar este ficheiro para a caixa existente (o histórico de {file} é mantido)",
+	"files_migrate_with_file": "Adicionar a uma caixa existente ({count})",
+	"files_migrate_with_file_hint": "Estas caixas já têm um ficheiro: este passa a ser a sua origem e o histórico do ficheiro anterior é mantido.",
+	"files_migrate_with_file_current": "Ficheiro atual: {file}",
+	"migrations_new_use_existing": "Usar a caixa existente",
+	"migrations_bulk_tenant": "{count} caixas selecionadas estão num tenant Microsoft 365: o servidor e a palavra-passe não se aplicam, e um novo domínio também renomeia a sua caixa do tenant quando era o seu endereço.",
+	"targets_root_ask": "Enviar tudo de novo para a nova pasta raiz?",
+	"targets_root_ask_hint": "A pasta raiz no tenant muda. Enviar tudo de novo copia tudo para a nova raiz; manter o histórico deixa o que foi enviado onde está e coloca só os itens novos na nova raiz.",
+	"targets_root_resend": "Enviar tudo de novo",
+	"targets_root_keep": "Manter o histórico, só itens novos",
+	"migrations_test_warning": "Funciona, com um aviso",
+	"migrations_test_with_warning": "{name}: aviso",
+	"migrations_route_test_warning": "Funciona, com um aviso",
+	"provision_error_app_changed": "A aplicação criada por Ligar com a Microsoft já não é a que esta ligação usa. Adicione à mão as permissões de escrita à aplicação em uso.",
+	"migrations_csv_tenant_columns": "As colunas target_connection (o nome de um tenant) e target_mailbox, tal como a exportação as escreve, enviam uma linha para esse tenant."
 }

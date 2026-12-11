@@ -62,6 +62,7 @@
 				<span>{m.migrations_csv_step_lines()}</span>
 				<code class="rounded-plate bg-surface-2 p-2 font-mono text-xs">email;password;login</code>
 				<span class="text-xs text-ink-3">{m.migrations_csv_tenant_hint()}</span>
+				<span class="text-xs text-ink-3" data-testid="csv-tenant-columns">{m.migrations_csv_tenant_columns()}</span>
 			</div></li>
 			<li><div class="flex flex-col gap-3">
 				<span>{m.migrations_csv_step_import()}</span>

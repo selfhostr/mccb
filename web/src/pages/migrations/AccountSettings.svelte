@@ -257,7 +257,7 @@
 			{tenantTarget ? m.migrations_step_to_tenant({ name: prefs.text(tenantTarget.name), mailbox: prefs.email(tenantTarget.mailbox || account.email) }) : targetLabel ? m.migrations_step_to_own({ email, target: targetLabel }) : m.migrations_step_to_line({ email, server: serverName })}
 		</p>
 		{#if targetLabel && !tenantTarget}<p class="m-0 truncate text-xs text-ink-2" data-testid="target-summary">{m.migrations_row_target({ label: targetLabel })}</p>{/if}
-		{#if login}<p class="m-0 truncate text-xs text-ink-2" title={login}>{m.migrations_row_login({ login })}</p>{/if}
+		{#if login && !tenantTarget}<p class="m-0 truncate text-xs text-ink-2" title={login}>{m.migrations_row_login({ login })}</p>{/if}
 		<div class="flex flex-wrap items-center gap-2">
 			<ConnectionCell {email} {phase} {result} status={account.status} source={sourceProbe} onclick={() => ondetails(id)} />
 			<span class="flex-1"></span>

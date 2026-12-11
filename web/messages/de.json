@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Schreibzugriff erteilen",
 	"provision_grant_title": "Schreibzugriff für {name} erteilen",
 	"provision_grant_text": "Melden Sie sich mit einem globalen Administrator des Tenants an: Die Schreibberechtigungen (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) werden der zuvor erstellten App mit Administratorzustimmung hinzugefügt. Keine neue App, kein neues Geheimnis.",
-	"provision_granted": "Schreibzugriff erteilt"
+	"provision_granted": "Schreibzugriff erteilt",
+	"migrations_new_row_exists": "Ein Postfach mit dieser Adresse gibt es in {destination} bereits.",
+	"files_migrate_use_existing": "Diese Datei für das vorhandene Postfach verwenden",
+	"files_migrate_use_existing_kept": "Diese Datei für das vorhandene Postfach verwenden (der Verlauf von {file} bleibt erhalten)",
+	"files_migrate_with_file": "Zu einem vorhandenen Postfach hinzufügen ({count})",
+	"files_migrate_with_file_hint": "Diese Postfächer haben bereits eine Datei: Diese wird ihre Quelle, der Verlauf der vorherigen Datei bleibt erhalten.",
+	"files_migrate_with_file_current": "Aktuelle Datei: {file}",
+	"migrations_new_use_existing": "Vorhandenes Postfach verwenden",
+	"migrations_bulk_tenant": "{count} ausgewählte Postfächer liegen in einem Microsoft 365-Tenant: Server und Passwort gelten für sie nicht, und eine neue Domain benennt auch ihr Tenant-Postfach um, wenn es ihre Adresse war.",
+	"targets_root_ask": "Alles erneut unter den neuen Stammordner senden?",
+	"targets_root_ask_hint": "Der Stammordner im Tenant ändert sich. Alles erneut senden kopiert alles unter den neuen Stamm; den Verlauf behalten lässt Gesendetes, wo es ist, und legt nur neue Elemente unter den neuen Stamm.",
+	"targets_root_resend": "Alles erneut senden",
+	"targets_root_keep": "Verlauf behalten, nur neue Elemente",
+	"migrations_test_warning": "Funktioniert, mit einer Warnung",
+	"migrations_test_with_warning": "{name}: Warnung",
+	"migrations_route_test_warning": "Funktioniert, mit einer Warnung",
+	"provision_error_app_changed": "Die von Mit Microsoft verbinden erstellte Anwendung ist nicht mehr die, die diese Verbindung verwendet. Fügen Sie die Schreibberechtigungen der verwendeten Anwendung von Hand hinzu.",
+	"migrations_csv_tenant_columns": "Die Spalten target_connection (der Name eines Tenants) und target_mailbox, wie der Export sie schreibt, schicken eine Zeile an diesen Tenant."
 }

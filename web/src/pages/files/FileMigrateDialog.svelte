@@ -5,6 +5,9 @@
 	 * sent again, and a row whose mailbox exists but whose link failed retries only the link.
 	 * Mailboxes already on the server without a source can take the file as they are. The destination can also be a
 	 * Microsoft 365 tenant saved on the Servers page: a row then only gives the address of the mailbox in the tenant.
+	 * An address that already has a mailbox there (typed, or refused by the server) can take the file instead: its
+	 * previous file stays in its history (a PST and an OST of the same mailbox, one after the other). Mailboxes that
+	 * already have a file are offered apart, for the same reason.
 	 */
 	import Check from '@lucide/svelte/icons/check';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
@@ -17,6 +20,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { errorText, post, put } from '../../lib/api/client.ts';
 	import type { Account, Pst } from '../../lib/api/types.ts';
+	import { type Destination, findMailbox, mailboxExists, onDestination, takesFile } from '../../lib/logic/destination.ts';
 	import { kindIcon, kindMark, providerOf } from '../../lib/logic/providers.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { router } from '../../lib/router.svelte.ts';
@@ -54,10 +58,12 @@
 		status: 'idle' | 'busy' | 'added' | 'failed';
 		error: string | null;
 		linkFailed: boolean;
+		/** The server refused the address: a mailbox of the destination has it already. */
+		taken: number | null;
 	}
 
 	let nextKey = 1;
-	const newRow = (): Row => ({ key: nextKey++, email: '', password: '', login: '', accountId: null, existing: false, hasPassword: false, status: 'idle', error: null, linkFailed: false });
+	const newRow = (): Row => ({ key: nextKey++, email: '', password: '', login: '', accountId: null, existing: false, hasPassword: false, status: 'idle', error: null, linkFailed: false, taken: null });
 
 	void sources.load();
 
@@ -92,12 +98,39 @@
 	const blank = (r: Row) => !r.email.trim() && !r.password && !r.login.trim();
 	/** The destination cannot change once a mailbox of it exists or is listed. */
 	const lockedTo = $derived(rows.some((r) => r.accountId != null));
+	const dest = $derived<Destination>(tenant ? { tenant: tenant.id } : { server: serverId });
+	const listed = (a: Account) => rows.some((r) => r.accountId === a.id);
 	/** Mailboxes already on the server that have no source yet, not listed below. */
 	const candidates = $derived(
 		[...data.accounts.values()]
-			.filter((a) => (tenant ? a.target?.connection?.id === tenant.id : a.server_id === serverId) && a.pst_id == null && (!a.source || a.source.kind === 'pst') && !rows.some((r) => r.accountId === a.id))
+			.filter((a) => onDestination(a, dest) && a.pst_id == null && (!a.source || a.source.kind === 'pst') && !listed(a))
 			.sort((a, b) => a.email.localeCompare(b.email))
 	);
+	/** Mailboxes of the destination that already have another file: this one can be added to them. */
+	const withFile = $derived(
+		[...data.accounts.values()]
+			.filter((a) => onDestination(a, dest) && a.pst_id != null && a.pst_id !== pst.id && takesFile(a) && !listed(a))
+			.sort((a, b) => a.email.localeCompare(b.email))
+	);
+	/** The mailbox a new row would collide with: typed before sending, or named by the server's refusal. */
+	function clash(row: Row): Account | null {
+		if (row.accountId != null || row.status === 'added') return null;
+		const found = row.taken != null ? data.accounts.get(row.taken) : findMailbox(data.accounts.values(), dest, row.email);
+		return found && !listed(found) ? found : null;
+	}
+	const fileName = (id: number | null) => (id == null ? '' : prefs.file(data.psts.get(id)?.filename ?? ''));
+
+	/** The row goes to that mailbox: only the file is linked, its previous one stays in its history. */
+	function useExisting(row: Row, a: Account) {
+		row.accountId = a.id;
+		row.existing = true;
+		row.hasPassword = a.has_password;
+		row.email = a.email;
+		row.login = a.login ?? '';
+		row.status = 'idle';
+		row.error = null;
+		row.taken = null;
+	}
 	const pending = $derived(rows.filter((r) => r.status !== 'added' && !blank(r)).length);
 	const addedCount = $derived(rows.filter((r) => r.status === 'added').length);
 	const failedCount = $derived(rows.filter((r) => r.status === 'failed').length);
@@ -131,6 +164,7 @@
 			row.status = 'busy';
 			row.error = null;
 			row.linkFailed = false;
+			row.taken = null;
 			try {
 				let id = row.accountId;
 				if (row.existing && row.password) data.upsertAccount(await put<Account>(`/accounts/${id}`, { password: row.password }));
@@ -154,6 +188,7 @@
 			} catch (err) {
 				row.status = 'failed';
 				row.error = errorText(err);
+				row.taken = mailboxExists(err)?.account_id ?? null;
 			}
 		}
 		busy = false;
@@ -231,6 +266,7 @@
 						{@const done = row.status === 'added'}
 						{@const filled = !blank(row)}
 						{@const locked = done || busy || row.accountId != null}
+						{@const other = clash(row)}
 						<div class={`flex flex-col gap-1 py-2 ${i ? 'border-t border-line' : ''}`} data-testid="migrate-row" data-status={row.status}>
 							<div class={`grid gap-2 ${tenant ? 'grid-cols-[minmax(0,1fr)_2.5rem]' : destLogin ? 'grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[repeat(3,minmax(0,1fr))_2.5rem]' : 'grid-cols-[minmax(0,1fr)_2.5rem] sm:grid-cols-[repeat(2,minmax(0,1fr))_2.5rem]'}`}>
 								<input class="input font-mono sm:placeholder:text-transparent" type="email" aria-label={emailLabel} placeholder={emailLabel} autocomplete="off" required={filled} disabled={locked} bind:value={row.email} data-testid="migrate-dest-email" />
@@ -246,7 +282,17 @@
 									{/if}
 								</div>
 							</div>
-							{#if row.status !== 'idle'}
+							{#if other && !busy}
+								<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2" data-testid="migrate-row-exists">
+									<span class="min-w-0">{m.migrations_new_row_exists({ destination: targetName })}</span>
+									{#if takesFile(other)}
+										<Button variant="ghost" icon={Check} onclick={() => useExisting(row, other)} data-testid="migrate-use-existing">
+											{other.pst_id != null && other.pst_id !== pst.id ? m.files_migrate_use_existing_kept({ file: fileName(other.pst_id) }) : m.files_migrate_use_existing()}
+										</Button>
+									{/if}
+								</div>
+							{/if}
+							{#if row.status !== 'idle' && !(row.status === 'failed' && other && takesFile(other))}
 								<div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
 									{#if row.status === 'busy'}
 										<Plate icon={Hourglass} label={m.migrations_new_row_adding()} />
@@ -279,6 +325,25 @@
 								{/each}
 							</ul>
 							{#if candidates.length > 1}<div><Button onclick={() => addExisting(candidates)} disabled={busy}>{m.migrations_new_existing_all()}</Button></div>{/if}
+						</div>
+					</Disclosure>
+				{/if}
+
+				{#if withFile.length}
+					<Disclosure title={m.files_migrate_with_file({ count: withFile.length })} data-testid="migrate-with-file">
+						<div class="flex flex-col gap-1">
+							<p class="m-0 text-xs text-ink-2">{m.files_migrate_with_file_hint()}</p>
+							<ul class="m-0 flex list-none flex-col p-0">
+								{#each withFile as a (a.id)}
+									<li class="flex min-h-10 items-center gap-2">
+										<span class="flex min-w-0 flex-1 flex-col">
+											<span class="truncate font-mono text-xs">{prefs.email(a.email)}</span>
+											<span class="truncate text-xs text-ink-3">{m.files_migrate_with_file_current({ file: fileName(a.pst_id) })}</span>
+										</span>
+										<Button variant="ghost" icon={Plus} onclick={() => addExisting([a])} disabled={busy}>{m.migrations_new_existing_use()}</Button>
+									</li>
+								{/each}
+							</ul>
 						</div>
 					</Disclosure>
 				{/if}

@@ -14,6 +14,7 @@
 	import type { Account, Job } from '../../lib/api/types.ts';
 	import { fmtBytes, fmtLeft } from '../../lib/format.ts';
 	import { connectionCounts, importPlan, type ImportPlan, matchesFilter, overallProgress, rowRank, sizeTotals, type StatusFilter, STATUS_FILTERS, summarize } from '../../lib/logic/accounts.ts';
+	import { destinationOptions } from '../../lib/logic/destination.ts';
 	import { type BulkJobAction, bulkJobActions, jobsFor } from '../../lib/logic/bulk.ts';
 	import { FILE_ACCEPT } from '../../lib/logic/pst.ts';
 	import { headerState, splitSelection, toggleAllVisible } from '../../lib/logic/selection.ts';
@@ -65,6 +66,8 @@
 	const hasFilter = $derived(!!(q || server || status || batch));
 
 	const all = $derived([...data.accounts.values()].sort((a, b) => a.email.localeCompare(b.email)));
+	/** The server filter: the servers, then the tenants mailboxes are written to (each has its own hidden server). */
+	const destinations = $derived(destinationOptions(data.servers, data.accounts.values()));
 
 	// What filter, order and counts read from the jobs, as one string. Progress does not change it,
 	// so a progress event does not refilter or reorder the list: only a change of status does.
@@ -412,11 +415,11 @@
 						<option value="done">{m.migrations_filter_done()}</option>
 						<option value="problem">{m.migrations_filter_problem()}</option>
 					</select>
-					{#if data.servers.length > 1}
-						<select class="input w-auto max-w-48" aria-label={m.migrations_filter_server()} value={server == null ? '' : String(server)} onchange={(e) => router.setParams({ server: e.currentTarget.value || null })}>
+					{#if destinations.length > 1}
+						<select class="input w-auto max-w-48" aria-label={m.migrations_filter_server()} value={server == null ? '' : String(server)} onchange={(e) => router.setParams({ server: e.currentTarget.value || null })} data-testid="filter-server">
 							<option value="">{m.migrations_filter_all_servers()}</option>
-							{#each data.servers as item (item.id)}
-								<option value={String(item.id)}>{item.name}</option>
+							{#each destinations as item (item.id)}
+								<option value={String(item.id)}>{item.tenant ? m.targets_option({ name: item.name }) : item.name}</option>
 							{/each}
 						</select>
 					{/if}
@@ -523,11 +526,11 @@
 {#if dialog?.kind === 'server'}
 	<AddServer onclose={closeDialog} />
 {:else if dialog?.kind === 'add'}
-	<NewMigrationDialog defaultServer={server} onclose={closeDialog} />
+	<NewMigrationDialog defaultServer={data.servers.some((s) => s.id === server) ? server : null} onclose={closeDialog} />
 {:else if dialog?.kind === 'edit'}
 	<AccountDialog account={dialog.account} onclose={closeDialog} />
 {:else if dialog?.kind === 'csv'}
-	<CsvDialog defaultServer={server} onclose={closeDialog} />
+	<CsvDialog defaultServer={data.servers.some((s) => s.id === server) ? server : null} onclose={closeDialog} />
 {:else if dialog?.kind === 'route'}
 	<RouteDialog account={dialog.account} onclose={closeDialog} />
 {:else if dialog?.kind === 'details'}

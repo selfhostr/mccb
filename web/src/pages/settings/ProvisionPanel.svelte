@@ -50,6 +50,7 @@
 	// The server's error_code, said in the language of the UI; the server's English text stays below as the details.
 	const REASONS: Record<ProvisionErrorCode, () => string> = {
 		not_admin: () => m.provision_error_not_admin(),
+		app_changed: () => m.provision_error_app_changed(),
 		consent_refused: () => m.provision_error_consent_refused(),
 		expired: () => m.provision_expired(),
 		step_refused: () => m.provision_error_step_refused(),
