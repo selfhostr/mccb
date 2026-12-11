@@ -12,6 +12,7 @@ import {
 	fillRows,
 	fillTotals,
 	formProblem,
+	incompleteFolders,
 	isFill,
 	missingQuery,
 	presentBy,
@@ -120,7 +121,21 @@ describe('fill missing: the result', () => {
 		expect(recoveredFolderOf(state())).toBeNull();
 		expect(recoveredFolderOf(state({ options: { ...state().options, into: 'recovered', recovered_folder: 'Recovered items 2026-12-11' } }))).toBe('Recovered items 2026-12-11');
 		expect(csvHref(7)).toBe('/api/jobs/7/missing.csv');
-		expect(missingQuery(50, 'mail')).toBe('offset=50&limit=50&kind=mail');
-		expect(missingQuery(-3)).toBe('offset=0&limit=50');
+		expect(missingQuery(50, 'mail')).toBe('offset=50&limit=50&kind=mail&weak=false');
+		expect(missingQuery(-3)).toBe('offset=0&limit=50&weak=false');
+		expect(missingQuery(0, '', 50, 'weak')).toBe('offset=0&limit=50&weak=true');
+	});
+
+	it('does not offer the apply of an incomplete comparison, and says which folders', () => {
+		const incomplete = state({ incomplete: [{ kind: 'mail', folder: 'Archive', error: 'refused' }] });
+		expect(canApplyFill(job({ fill: incomplete }))).toBe(false);
+		expect(incompleteFolders(incomplete)).toEqual(['Archive']);
+		expect(incompleteFolders(state())).toEqual([]);
+	});
+
+	it('adds up the items left out and those found when written', () => {
+		const t = fillTotals(state({ kinds: { mail: counters({ skipped: 2, present_at_write: 1 }), contacts: counters({ skipped: 1 }) } }));
+		expect(t.skipped).toBe(3);
+		expect(t.present_at_write).toBe(1);
 	});
 });

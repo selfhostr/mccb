@@ -12,7 +12,7 @@
 	import type { FillItemStatus, FillItems, FillKind, Job } from '../../lib/api/types.ts';
 	import { fmtAbsolute, fmtNum, toDate } from '../../lib/format.ts';
 	import { isActive } from '../../lib/logic/accounts.ts';
-	import { canApplyFill, csvHref, fillFolders, fillRows, fillTotals, MISSING_PAGE, missingQuery, presentBy, recoveredFolderOf } from '../../lib/logic/fill.ts';
+	import { canApplyFill, csvHref, fillFolders, fillRows, fillTotals, type FillView, incompleteFolders, MISSING_PAGE, missingQuery, presentBy, recoveredFolderOf } from '../../lib/logic/fill.ts';
 	import { rowHref } from '../../lib/logic/routes.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { router } from '../../lib/router.svelte.ts';
@@ -34,8 +34,11 @@
 	const dry = $derived(fill?.dry_run !== false);
 	const recovered = $derived(recoveredFolderOf(fill));
 	const active = $derived(isActive(job));
+	const incomplete = $derived(incompleteFolders(fill));
+	const weakCount = $derived((totals.by?.headers ?? 0) + (totals.by?.content ?? 0));
 
 	let kind = $state<FillKind | ''>('');
+	let view = $state<FillView>('missing');
 	let offset = $state(0);
 	let page = $state.raw<FillItems | null>(null);
 	let loadError = $state<string | null>(null);
@@ -48,6 +51,7 @@
 		message_id: m.jobs_fill_by_message_id(),
 		headers: m.jobs_fill_by_headers(),
 		uid: m.jobs_fill_by_uid(),
+		resource: m.jobs_fill_by_resource(),
 		content: m.jobs_fill_by_content()
 	});
 	const STATUS = $derived<Record<FillItemStatus, string>>({
@@ -56,7 +60,9 @@
 		error: m.jobs_fill_status_error(),
 		pending: m.jobs_fill_status_pending(),
 		inflight: m.jobs_fill_status_inflight(),
-		skipped: m.jobs_fill_status_skipped()
+		skipped: m.jobs_fill_status_skipped(),
+		present_by_headers: m.jobs_fill_status_present_by_headers(),
+		present_by_content: m.jobs_fill_status_present_by_content()
 	});
 	const statusText = (s: string) => STATUS[s as FillItemStatus] ?? s;
 	const TONE: Record<string, string> = { written: 'text-signal-ink', error: 'text-warning-ink', missing: 'text-advisory-ink' };
@@ -66,7 +72,7 @@
 	async function load() {
 		loadError = null;
 		try {
-			page = await get<FillItems>(`/jobs/${job.id}/missing?${missingQuery(offset, kind)}`);
+			page = await get<FillItems>(`/jobs/${job.id}/missing?${missingQuery(offset, kind, MISSING_PAGE, view)}`);
 		} catch (e) {
 			loadError = errorText(e);
 		}
@@ -79,6 +85,7 @@
 		void totals.written;
 		void offset;
 		void kind;
+		void view;
 		void load();
 	});
 
@@ -120,9 +127,11 @@
 							<th class="py-1 pr-2 text-right font-medium">{m.jobs_fill_col_present()}</th>
 							<th class="py-1 pr-2 text-right font-medium">{m.jobs_fill_col_missing()}</th>
 							<th class="py-1 pr-2 text-right font-medium">{m.jobs_fill_col_filtered()}</th>
+							<th class="py-1 pr-2 text-right font-medium" title={m.jobs_fill_col_skipped_hint()}>{m.jobs_fill_col_skipped()}</th>
 							<th class="py-1 pr-2 text-right font-medium">{m.jobs_fill_col_unreadable()}</th>
 							{#if !dry}
 								<th class="py-1 pr-2 text-right font-medium">{m.jobs_fill_col_written()}</th>
+								<th class="py-1 pr-2 text-right font-medium" title={m.jobs_fill_col_present_at_write_hint()}>{m.jobs_fill_col_present_at_write()}</th>
 								<th class="py-1 text-right font-medium">{m.jobs_report_errors()}</th>
 							{/if}
 						</tr>
@@ -135,9 +144,11 @@
 								<td class="py-1 pr-2 text-right">{count(row.present)}</td>
 								<td class={`py-1 pr-2 text-right ${row.missing ? 'font-semibold text-advisory-ink' : ''}`}>{count(row.missing)}</td>
 								<td class="py-1 pr-2 text-right">{count(row.filtered)}</td>
+								<td class="py-1 pr-2 text-right">{count(row.skipped)}</td>
 								<td class={`py-1 pr-2 text-right ${row.unreadable ? 'text-warning-ink' : ''}`}>{count(row.unreadable)}</td>
 								{#if !dry}
 									<td class="py-1 pr-2 text-right">{count(row.written)}</td>
+									<td class="py-1 pr-2 text-right">{count(row.present_at_write)}</td>
 									<td class={`py-1 text-right ${row.errors ? 'text-warning-ink' : ''}`}>{count(row.errors)}</td>
 								{/if}
 							</tr>
@@ -161,6 +172,15 @@
 						<li>{m.jobs_fill_by_line({ reason: REASON[r.reason] ?? r.reason, count: count(r.count) })}</li>
 					{/each}
 				</ul>
+			</div>
+		{/if}
+
+		{#if incomplete.length}
+			<div data-testid="fill-incomplete">
+				<Notice>
+					<p class="m-0 text-xs font-semibold">{m.jobs_fill_incomplete_title()}</p>
+					<p class="m-0 text-xs">{m.jobs_fill_incomplete_text({ folders: incomplete.map((f) => prefs.text(f)).join(', ') })}</p>
+				</Notice>
 			</div>
 		{/if}
 
@@ -205,8 +225,14 @@
 
 		<div class="flex flex-col gap-2" data-testid="fill-missing">
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<h4 class="m-0 text-sm font-semibold">{m.jobs_fill_missing_title({ count: count(page?.total ?? totals.missing) })}</h4>
+				<h4 class="m-0 text-sm font-semibold">
+					{view === 'weak' ? m.jobs_fill_weak_title({ count: count(page?.total ?? weakCount) }) : m.jobs_fill_missing_title({ count: count(page?.total ?? totals.missing) })}
+				</h4>
 				<div class="flex flex-wrap items-center gap-2">
+					<select class="input w-auto" aria-label={m.jobs_fill_view_label()} bind:value={view} onchange={() => (offset = 0)} data-testid="fill-view">
+						<option value="missing">{m.jobs_fill_view_missing()}</option>
+						<option value="weak">{m.jobs_fill_view_weak()}</option>
+					</select>
 					<select class="input w-auto" aria-label={m.jobs_fill_kind_label()} bind:value={kind} onchange={() => (offset = 0)} data-testid="fill-kind">
 						<option value="">{m.jobs_fill_kind_all()}</option>
 						{#each rows as row (row.kind)}<option value={row.kind}>{KIND[row.kind]}</option>{/each}
@@ -217,7 +243,7 @@
 			{#if loadError}
 				<ErrorNotice title={m.jobs_fill_load_failed()} message={loadError} onretry={load} />
 			{:else if page && !page.total && !active}
-				<p class="m-0 text-xs text-ink-2" data-testid="fill-none">{m.jobs_fill_missing_none()}</p>
+				<p class="m-0 text-xs text-ink-2" data-testid="fill-none">{view === 'weak' ? m.jobs_fill_weak_none() : m.jobs_fill_missing_none()}</p>
 			{:else if page && page.items.length}
 				<div class="overflow-x-auto">
 					<table class="w-full text-xs" data-testid="fill-items">
