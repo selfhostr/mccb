@@ -2,8 +2,10 @@
 
 A public client (the bootstrap app) gets a delegated token through the device code flow (no redirect URI: works when
 mccb is only reachable on a LAN). With it, inside the client tenant, mccb creates a single-tenant application with the
-read-only application permissions of a source, grants admin consent, adds a client secret, then waits until the new
-credentials work. The delegated token lives in memory for the flow only: never stored, never logged.
+application permissions of the intended use (read only: a source; read and write: a destination too), grants admin
+consent, adds a client secret, then waits until the new credentials work. "Grant write access" adds the write
+permissions to the application created earlier, with their admin consent, instead of creating a second one. The
+delegated token lives in memory for the flow only: never stored, never logged.
 
 Flows are kept in an in-process dict (single worker process, like the other in-memory caches of the app)."""
 from __future__ import annotations
@@ -35,6 +37,11 @@ GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 # User.Read: GET /organization (the name of the tenant); the other two: create the app and grant its admin consent
 DELEGATED_SCOPES = ("User.Read", "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All")
 APP_ROLES = ("User.Read.All", "Mail.Read", "Calendars.Read", "Contacts.Read", "MailboxSettings.Read", "Tasks.Read.All")
+# a destination too (access "write"): the write roles of docs/exchange.md
+WRITE_ROLES = ("Mail.ReadWrite", "Calendars.ReadWrite", "Contacts.ReadWrite", "Tasks.ReadWrite.All")
+# asked with the write roles when the tenant offers it: import_mode import_mime (the default) is documented to need it
+OPTIONAL_WRITE_ROLES = ("Mail-Advanced.ReadWrite.All",)
+ACCESS = ("read", "write")
 APP_NAME = "mccb migration"
 SECRET_NAME = "mccb"
 SECRET_DAYS = 365
@@ -42,7 +49,7 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 PROPAGATION_SECONDS = 180.0   # new credentials and role assignments take 10 s to a few minutes
 PROPAGATION_INTERVAL = 10.0
 FLOW_KEEP = 900.0             # a finished flow can still be read this long
-STEPS = ("signin", "app", "consent", "secret", "propagation", "test", "remove")
+STEPS = ("signin", "app", "consent", "secret", "propagation", "test", "remove")  # a grant: signin, consent, propagation
 # error_code of a flow, translated by the UI (the English `error` text stays as the details)
 ERROR_CODES = ("not_admin", "consent_refused", "expired", "step_refused", "propagation_timeout", "login_refused",
                "unreachable", "other_tenant", "cancelled", "unexpected")
@@ -80,6 +87,13 @@ class ProvisionError(Exception):
 
 class Cancelled(Exception):
     pass
+
+
+def roles_for(access: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(roles required, roles asked only when the tenant offers them) for "read" or "write"."""
+    if access == "write":
+        return APP_ROLES + WRITE_ROLES, OPTIONAL_WRITE_ROLES
+    return APP_ROLES, ()
 
 
 def hosts(cloud: str) -> tuple[str, str]:
@@ -201,18 +215,58 @@ class Admin:
             raise ProvisionError("Microsoft Graph returned no organization for the signed-in account.")
         return str(rows[0]["id"]), str(rows[0].get("displayName") or "")
 
-    def graph_roles(self) -> tuple[str, dict[str, str]]:
-        """Id of the Graph service principal of the tenant and the ids of the application roles needed, by value."""
+    def graph_roles(self, wanted: tuple[str, ...] = APP_ROLES,
+                    optional: tuple[str, ...] = ()) -> tuple[str, dict[str, str]]:
+        """Id of the Graph service principal of the tenant and the ids of the application roles needed, by value
+        (`optional` ones only when the tenant offers them)."""
         rows = self._call("GET", "/servicePrincipals", params={
             "$filter": f"appId eq '{GRAPH_APP_ID}'", "$select": "id,appRoles"}).get("value") or []
         if not rows:
             raise ProvisionError("The Microsoft Graph service principal was not found in the tenant.")
         by_value = {str(r.get("value")): str(r.get("id")) for r in rows[0].get("appRoles") or []
                     if "Application" in (r.get("allowedMemberTypes") or ["Application"])}
-        missing = [v for v in APP_ROLES if v not in by_value]
+        missing = [v for v in wanted if v not in by_value]
         if missing:
             raise ProvisionError(f"Microsoft Graph does not offer the permissions {', '.join(missing)} in this tenant.")
-        return str(rows[0]["id"]), {v: by_value[v] for v in APP_ROLES}
+        return str(rows[0]["id"]), {v: by_value[v] for v in (*wanted, *optional) if v in by_value}
+
+    def application(self, app_object_id: str) -> dict:
+        """{appId, requiredResourceAccess} of an application (the permissions it lists)."""
+        return self._call("GET", f"/applications/{quote(app_object_id, safe='')}",
+                          params={"$select": "id,appId,requiredResourceAccess"})
+
+    def required_access(self, app_object_id: str) -> list[dict]:
+        """The requiredResourceAccess of an application (the permissions it lists)."""
+        return list(self.application(app_object_id).get("requiredResourceAccess") or [])
+
+    def sp_app_id(self, sp: str) -> str:
+        """The appId of a service principal (the application it stands for)."""
+        return str(self._call("GET", f"/servicePrincipals/{quote(sp, safe='')}",
+                              params={"$select": "id,appId"}).get("appId") or "")
+
+    def add_access(self, app_object_id: str, current: list[dict], role_ids: dict[str, str]) -> None:
+        """Lists the Graph roles on the application, keeping every permission it had."""
+        out, graph = [], None
+        for r in current:
+            if r.get("resourceAppId") == GRAPH_APP_ID:
+                graph = {"resourceAppId": GRAPH_APP_ID, "resourceAccess": list(r.get("resourceAccess") or [])}
+                out.append(graph)
+            else:
+                out.append(r)
+        if graph is None:
+            graph = {"resourceAppId": GRAPH_APP_ID, "resourceAccess": []}
+            out.append(graph)
+        have = {(a.get("id"), a.get("type")) for a in graph["resourceAccess"]}
+        added = [{"id": i, "type": "Role"} for i in role_ids.values() if (i, "Role") not in have]
+        if not added:
+            return
+        graph["resourceAccess"] += added
+        self._call("PATCH", f"/applications/{quote(app_object_id, safe='')}", {"requiredResourceAccess": out})
+
+    def assigned(self, sp: str) -> set[str]:
+        """Ids of the app roles already granted (admin consent) to a service principal."""
+        rows = self._call("GET", f"/servicePrincipals/{quote(sp, safe='')}/appRoleAssignments").get("value") or []
+        return {str(r.get("appRoleId")) for r in rows}
 
     def create_app(self, role_ids: dict[str, str]) -> tuple[str, str]:
         body = {"displayName": APP_NAME, "signInAudience": "AzureADMyOrg",
@@ -255,6 +309,8 @@ ACTIONS = {
     "sp": "Creating the service principal of the application",
     "consent": "Granting admin consent",
     "secret": "Adding a client secret",
+    "read": "Reading the application",
+    "update": "Adding the permissions to the application",
     "remove": "Removing the application",
     "": "A Microsoft Graph request",
 }
@@ -322,8 +378,9 @@ def tenant_of(admin: "Admin", token: str) -> tuple[str, str]:
     return tid, name or tid
 
 
-def wait_ready(config: dict, client_secret: str, cancel: threading.Event) -> tuple[dict, bool]:
-    """Retries the check of the new credentials until it passes or PROPAGATION_SECONDS. (last check, passed)."""
+def wait_ready(config: dict, client_secret: str, cancel: threading.Event, target: bool = False) -> tuple[dict, bool]:
+    """Retries the check of the new credentials until it passes or PROPAGATION_SECONDS. (last check, passed).
+    `target`: the write permissions must work too (a destination)."""
     attempts = max(1, int(round(PROPAGATION_SECONDS / PROPAGATION_INTERVAL)))
     res: dict = {}
     for n in range(attempts):
@@ -332,7 +389,7 @@ def wait_ready(config: dict, client_secret: str, cancel: threading.Event) -> tup
         if cancel.is_set():
             raise Cancelled()
         try:
-            res = GraphDirectory().check(config, {"client_secret": client_secret})
+            res = GraphDirectory().check(config, {"client_secret": client_secret}, target=target)
         except ConnectorError as e:
             res = {"ok": False, "checks": [{"key": "token", "ok": False, "level": "required",
                                             "msg": scrub(str(e), client_secret)[:300]}]}
@@ -344,14 +401,18 @@ def wait_ready(config: dict, client_secret: str, cancel: threading.Event) -> tup
 # ------------------------------------------------------------------ flows
 @dataclass
 class Flow:
-    kind: str              # "provision" | "deprovision"
+    kind: str              # "provision" | "deprovision" | "grant"
     cloud: str
     client_id: str         # the bootstrap app
     device: dict           # the answer of the devicecode endpoint (device_code stays here, never returned)
     name: str = ""
     connection_id: int | None = None
-    app_object_id: str = ""  # deprovision: the application to delete
-    tenant_id: str = ""      # deprovision: the tenant it lives in
+    app_object_id: str = ""  # deprovision: the application to delete; grant: the one to extend
+    tenant_id: str = ""      # deprovision, grant: the tenant it lives in
+    access: str = "read"     # provision: "read" (a source) or "write" (a destination too)
+    sp_object_id: str = ""   # grant: the service principal of the application
+    config: dict = field(default_factory=dict)       # grant: the connection, to test it once the roles are added
+    secret: str = field(default="", repr=False)      # grant: its client secret (memory only, dropped at the end)
     id: str = field(default_factory=lambda: _secrets.token_urlsafe(16))
     status: str = "waiting"
     step: str | None = "signin"
@@ -410,7 +471,7 @@ def start(flow_kind: str, cloud: str, save: Saver | None = None, clear: Clearer 
     _prune()
     with _flows_lock:
         _flows[f.id] = f
-    target = _run_provision if flow_kind == "provision" else _run_deprovision
+    target = {"provision": _run_provision, "deprovision": _run_deprovision, "grant": _run_grant}[flow_kind]
     threading.Thread(target=target, args=(f, save or clear), name=f"m365-{flow_kind}", daemon=True).start()
     return f
 
@@ -458,7 +519,7 @@ def _run_provision(f: Flow, save: Saver) -> None:
         tenant_id, org_name = tenant_of(admin, token)
         f.name = f.name or org_name or "Microsoft 365"
         with graph_step("roles"):
-            graph_sp, role_ids = admin.graph_roles()
+            graph_sp, role_ids = admin.graph_roles(*roles_for(f.access))
         if f.cancel.is_set():
             raise Cancelled()
         with graph_step("app"):
@@ -473,16 +534,17 @@ def _run_provision(f: Flow, save: Saver) -> None:
             secret = admin.add_password(app_object_id)
         f.step = "propagation"
         config = {"tenant_id": tenant_id, "client_id": app_id, "cloud": f.cloud}
-        check, ready = wait_ready(config, secret, f.cancel)
+        check, ready = wait_ready(config, secret, f.cancel, f.access == "write")
+        prov = _provisioned(app_object_id, sp, f.access, role_ids)
         if not ready:
             # saved all the same: Test can be run again once Microsoft has propagated the new credentials
-            f.connection = save(f, config, secret, _provisioned(app_object_id, sp), check)
+            f.connection = save(f, config, secret, prov, check)
             saved = True
             _finish(f, "done", "The new credentials do not work yet (Microsoft can take a few minutes to propagate "
                                "them). The tenant is saved: run Test again later.", "propagation_timeout")
             return
         f.step = "test"
-        f.connection = save(f, config, secret, _provisioned(app_object_id, sp), check)
+        f.connection = save(f, config, secret, prov, check)
         saved = True
         _finish(f, "done")
     except Exception as e:  # noqa: BLE001 - the flow must end, with a message that carries no secret
@@ -498,8 +560,63 @@ def _run_provision(f: Flow, save: Saver) -> None:
         token = secret = ""
 
 
-def _provisioned(app_object_id: str, sp: str) -> dict:
-    return {"app_object_id": app_object_id, "sp_object_id": sp, "created_at": time.time()}
+def _provisioned(app_object_id: str, sp: str, access: str = "read", role_ids: dict[str, str] | None = None) -> dict:
+    return {"app_object_id": app_object_id, "sp_object_id": sp, "created_at": time.time(), "access": access,
+            "roles": sorted(role_ids or {})}
+
+
+# grant(flow, roles granted, check) -> connection view (None: the connection was deleted meanwhile)
+Granter = Callable[[Flow, list, dict], "dict | None"]
+
+
+def _run_grant(f: Flow, save: Granter) -> None:
+    """Adds the write roles to the application created by Connect with Microsoft, grants their admin consent, then
+    waits until a new token carries Mail.ReadWrite. The application, its id and its secret stay the same."""
+    token, admin = "", None
+    try:
+        token = _signin(f)
+        f.status = "working"
+        f.step = "consent"
+        admin = Admin(f.cloud, token)
+        tenant_id, _ = tenant_of(admin, token)
+        if not f.tenant_id or tenant_id.lower() != f.tenant_id.lower():
+            raise ProvisionError("The account signed in belongs to another tenant: sign in with an administrator of "
+                                 "the tenant of this connection.", "other_tenant")
+        with graph_step("roles"):
+            graph_sp, role_ids = admin.graph_roles(*roles_for("write"))
+        if f.cancel.is_set():
+            raise Cancelled()
+        with graph_step("read"):
+            app = admin.application(f.app_object_id)
+            sp_app = admin.sp_app_id(f.sp_object_id)
+        # the application created by Connect with Microsoft must still be the one this connection uses: never grant
+        # write roles to an application the connection no longer signs in with
+        want = str(f.config.get("client_id") or "").strip().lower()
+        if not want or str(app.get("appId") or "").lower() != want or sp_app.lower() != want:
+            raise ProvisionError("The application created by Connect with Microsoft is no longer the one this "
+                                 "connection uses (its client ID changed): add the write permissions to the "
+                                 "application in use by hand (see docs/exchange.md).", "app_changed")
+        current = list(app.get("requiredResourceAccess") or [])
+        with graph_step("update"):
+            admin.add_access(f.app_object_id, current, role_ids)
+        with graph_step("consent"):
+            have = admin.assigned(f.sp_object_id)
+            admin.grant(graph_sp, f.sp_object_id, {v: i for v, i in role_ids.items() if i not in have})
+        f.step = "propagation"
+        check, ready = wait_ready(f.config, f.secret, f.cancel, target=True)
+        f.connection = save(f, sorted(role_ids), check)
+        if not ready:
+            _finish(f, "done", "The permissions are granted but do not work yet (Microsoft can take a few minutes to "
+                               "propagate them): run Test again later.", "propagation_timeout")
+            return
+        _finish(f, "done")
+    except Exception as e:  # noqa: BLE001 - the flow must end, with a message that carries no token nor secret
+        _fail(f, e, token, f.secret)
+    finally:
+        if admin is not None:
+            admin.close()
+        token = ""
+        f.secret = ""
 
 
 def _run_deprovision(f: Flow, clear: Clearer) -> None:

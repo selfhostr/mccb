@@ -14,7 +14,8 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   `tuning:'auto'|'manual',builders:int|null}` (manual: `workers` IMAP connections, `builders` builder processes, null =
   machine default; `tuning` omitted on creation = `manual` if `workers` is not 2 or 4 (earlier defaults) else `auto`, omitted on update = unchanged)
   (`caldav_url`/`carddav_url`: empty = `.well-known` auto-discovery, otherwise a template with `{email}`, `{user}`, `{domain}`)
-- Mailboxes (`account` in the API): `GET /api/accounts?server_id=`, `POST /api/accounts {server_id,email,password,login?}`,
+- Mailboxes (`account` in the API): `GET /api/accounts?server_id=`, `POST /api/accounts {server_id,email,password,login?}`
+  (or `{target_connection_id,email,target_config?}` for a mailbox of a tenant, see "A tenant as destination" below),
   `PUT/DELETE /api/accounts/{id}`, `POST /api/accounts/{id}/test` → `{imap:{ok,msg,quota},caldav:{ok,msg},carddav:{ok,msg}}`,
   `POST /api/accounts/import-csv` (multipart file + server_id; columns `email;password[;login]`, `,` or `;`, optional header)
   → `{created,updated,errors:[{line,msg}]}` ; `GET /api/accounts/csv-template`.
@@ -49,7 +50,8 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   Render forms from it: `type` is `text`, `password`, `number`, `boolean`, `select` or `url`, and new kinds need no UI change.
   `GET/PUT /api/accounts/{id}/source`, `PUT` body `{kind,config,secrets?}`, returns the account. `kind:"pst"` goes back to the PST
   (`config:{pst_id}` optional). Migration state is kept per source: pointing at a source again resumes it without duplicates.
-  `PUT /api/accounts/{id}/pst` only changes the linked file: it does not switch an account away from another source, except between a PST (`kind:"pst"`) and any other uploaded file (`kind:"files"`, `config:{pst_id}`), which it sets itself.
+  `PUT /api/accounts/{id}/pst` only changes the linked file (**409** while a job of the mailbox is active; what was written
+  from the previous file stays known, pointing back to it resumes without duplicates): it does not switch an account away from another source, except between a PST (`kind:"pst"`) and any other uploaded file (`kind:"files"`, `config:{pst_id}`), which it sets itself.
   `GET/PUT /api/accounts/{id}/target`, same body, `kind:null` goes back to the server of the account. The target serves the items
   it declares, the server covers the others. Pointing at another mailbox forgets the account's items: everything is sent again.
   Secrets: `secrets` omitted keeps them, `{}` clears them, a value replaces that field. They are never returned (`has_secret` only).
@@ -106,14 +108,71 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   An account linked to another mailbox of the tenant is refused. `manual: true` (a destination chosen by hand): the other
   accounts of the server linked to that mailbox go back to their own source (refused while one has an active job).
   `PUT /api/accounts/{id}/source {}` undoes a link (back to automatic).
-  Connection gains `provisioned:{app_object_id,sp_object_id,created_at}|null` (set when made by Connect with Microsoft, not secret).
+  Connection gains `provisioned:{app_object_id,sp_object_id,created_at,access:'read'|'write',roles:[...]}|null` (set when made by
+  Connect with Microsoft, not secret), `targets` (accounts writing to it) and `can_target` (its kind can be a destination).
+- A tenant as destination (a connection whose kind writes and has `connection` fields, today `m365_graph`):
+  `PUT /api/accounts/{id}/target {connection_id,kind?,config}` writes the account's items to the tenant: `config` carries
+  the mailbox fields of the target only (`mailbox`, default the address of the account, `import_mode`, `root_folder`,
+  `time_zone`, `send_invitations`); a connection field in it is **422**, so are `secrets` (those of the connection serve), a
+  `kind` other than the connection's, and a connection that cannot be a destination (a shared server). A `PUT` without
+  `connection_id` drops the link. The account's target gains `connection:{id,name,kind}|null`, `has_secret` is then that of
+  the connection. Another tenant or mailbox forgets the account's items, as any change of target does.
+  `POST /api/accounts {target_connection_id,email,target_config?,options?,pst_id?}` (no `server_id`, no password) creates a
+  mailbox for the tenant: it goes to the internal server of the connection, created on first use, named like it and
+  kept in step with its name. `GET /api/servers` does not list such servers (`?internal=1` does, with `connection_id`
+  set); `PUT/DELETE` on one, and `PUT /api/servers/{id}/policy` (set the policy of each mailbox instead), is **409**.
+  One account per tenant mailbox: the pair (connection, `mailbox`) is unique, the mailbox compared without case, on every
+  path (create, `PUT .../target`, CSV, a change of address); a mailbox taken is **409**
+  `{code:'mailbox_exists',msg,account_id,pst_id}` (the account that has it and its file, so that a client can offer to use
+  the new file for it). `POST /api/accounts` and `PUT /api/accounts/{id}` answer the same **409** for an address already on
+  the server. Such a mailbox keeps the tenant as its destination: `PUT .../target` to anything else, or moving it to
+  another server, is **422**; no account moves into the internal server either. It has no password nor login: `PUT
+  /api/accounts/{id}` with `password`, or a `login` other than its address, is **422**. Changing its address also changes
+  its `mailbox` when that was its address (compared without case). `POST /api/accounts/import-csv` takes `connection_id`
+  instead of `server_id`: the addresses alone are enough, each new mailbox is linked to the tenant (column
+  `target_mailbox` for another mailbox); a row is checked before anything is written for it. The export has the
+  columns `target_connection` (the name of the connection) and `target_mailbox`; imported into any server, such a row goes
+  back to that tenant. `POST /api/accounts/{id}/test` of a mailbox written to a tenant answers `{target:{ok,msg}}`
+  (whatever password is stored), and `{target:{ok:true,warning:true,msg}}` when the tenant can be read but not written
+  (`Mail.ReadWrite` missing: fill missing can compare, a run that writes stops before writing). Deleting the connection, or
+  removing its application (`deprovision`), is **409** while accounts read from it or write to it; its internal server
+  goes with it. Two jobs never write the same tenant mailbox at once (an older account with its own target of the same
+  tenant and mailbox included): the second waits in the queue, as two jobs of one account do.
+  What was written stays known while the identity of the target stays the same (the tenant and the mailbox, without
+  case): another import mode, time zone or invitation setting, or another case of the mailbox, keeps it, and so does an own
+  `m365_graph` target made a link to the connection of the same tenant. Another tenant or mailbox forgets it (everything
+  is sent again). Another `root_folder`, once something was written, is **409** `{code:'root_folder_changed',msg}` unless
+  the body says `resend`: `true` forgets what was written (everything sent again under the new root folder), `false`
+  keeps it where it is (only new items go under the new one). A route whose source and destination are the same mailbox
+  of the same tenant is **422** (`PUT .../source`, `PUT .../target`, linking a tenant).
+  Writing needs the write permissions of the tenant. Before writing (a normal run, a final resync, the mirror, applying
+  fill missing) a job reads the application roles of its token: without `Mail.ReadWrite` (calendars: `Calendars.ReadWrite`,
+  contacts: `Contacts.ReadWrite`) it fails before any write, naming the permission; without `Tasks.ReadWrite.All` the tasks
+  are left out with a warning; with `import_mode` `import_mime` and no `Mail-Advanced.ReadWrite.All` the log warns. A dry run
+  of fill missing only reads: no write permission needed. `POST /api/connectors/{kind}/test {role:'target',connection_id,config}`
+  tests a target through the connection (its secret), `ok:true` with `warning` (the missing permission) when
+  `Mail.ReadWrite` is missing. With `role:'source'`, a connection field in `config` is ignored: the connection's own serve.
+  The tenant test (`POST /api/source-connections/{id}/test?target=1`, or without `target` once accounts write to it; the
+  unsaved test takes `target` in its body) adds the checks `mail_write` (required), `calendars_write`, `contacts_write`,
+  `tasks_write` and `mail_import` (optional); every tenant test answers `write:bool|null` (Mail.ReadWrite granted).
 - Connect with Microsoft (device code flow, see [Exchange](exchange.md)): the `m365_graph` entry of `GET /api/connectors`
   gains `provision:bool` (`M365_BOOTSTRAP_CLIENT_ID` not empty).
-  `POST /api/source-connections/provision {cloud?,name?}` (cloud default `global`, name default the organisation's) →
-  201 `{flow_id,user_code,verification_uri,expires_in,interval,message}`: sign in at `verification_uri` with `user_code` as an
-  administrator of the client tenant. mccb then creates the app "mccb migration" with the read-only application permissions,
+  `POST /api/source-connections/provision {cloud?,name?,access?}` (cloud default `global`, name default the organisation's,
+  access `read` (default) or `write`) → 201 `{flow_id,user_code,verification_uri,expires_in,interval,message}`: sign in at
+  `verification_uri` with `user_code` as an administrator of the client tenant. mccb then creates the app "mccb migration"
+  with the read-only application permissions (`access:'write'`: also `Mail.ReadWrite`, `Calendars.ReadWrite`,
+  `Contacts.ReadWrite`, `Tasks.ReadWrite.All`, and `Mail-Advanced.ReadWrite.All` when the tenant offers it),
   grants admin consent, adds a client secret (1 year), waits for propagation (about 3 minutes at most), saves the connection
-  and stores the check as a Test. **409** when turned off, **422** unknown cloud, **502** when the login service refuses.
+  and stores the check as a Test. **409** when turned off, **422** unknown cloud or access, **502** when the login service refuses.
+  `POST /api/source-connections/{id}/grant-write` → same answer: a new sign-in, then the write permissions are added to the
+  application created by Connect with Microsoft and granted (admin consent), the permissions it had kept, nothing granted
+  twice; no second application, same client ID and secret. The flow waits until a new token carries `Mail.ReadWrite`, then
+  stores the check as a Test and sets `provisioned.access` to `write`. Its steps are `signin`, `consent`, `propagation`.
+  **409** for a connection not made by Connect with Microsoft (add the permissions to its application by hand), without
+  its tenant ID or client ID, or turned off; the flow ends with `other_tenant` when the account signed in belongs to
+  another tenant, and with `app_changed`, before anything is changed, when the application recorded is no longer the one
+  the connection signs in with (its `appId`, and that of its service principal, differ from the client ID). Changing the
+  client ID or the tenant ID of a connection clears `provisioned`: Grant write access and Remove then refuse it.
   `POST /api/source-connections/{id}/deprovision` → same answer: a new sign-in, then only the application mccb created is
   deleted and `provisioned` cleared (the connection stays; `DELETE` it if wanted). **409** if not provisioned or turned off.
   `GET /api/source-connections/provision/{flow_id}` → `{status:'waiting'|'working'|'done'|'error'|'expired',
@@ -169,9 +228,19 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
 - Fill missing: `POST /api/runs {account_ids, mode:'fill', dry_run?:true, fill?:{scope:'mailbox'|'folder', into:'original'|'recovered',
   recovered_folder?, before?:'YYYY-MM-DD', after?:'YYYY-MM-DD', tolerance?:5}}` → `{accounts:[{account_id,email,ready,blocked,notes,job_id?}],jobs}`
   (one job of mode `fill` per mailbox, a dry run included). The job view has `fill:{options,dry_run,kinds,folders,notes,incomplete,target_folders}`.
+  `pst_id` (top level): compare with, and on apply write from, that uploaded file instead of the source of each mailbox
+  (a PST and an OST of the same person); the mailbox keeps its own file, what each file wrote stays apart (items are kept
+  per file), the job view gains `fill.pst_id` and `fill.pst:{id,filename}`, kept by `fill-apply` and by a rerun. **404**
+  unknown file, **422** a file not valid yet. One job at a time per mailbox, whatever file it reads.
   `GET /api/jobs/{id}/missing?kind=&status=&weak=&offset=&limit=` → `{total,items:[{kind,folder,target,item_key,date,sender,subject,status,error}],incomplete}`
   (`weak=true`: only the items found present by a weaker rule, `present_by_headers`/`present_by_content`; `false`: all but those),
   `GET /api/jobs/{id}/missing.csv`, `POST /api/jobs/{id}/fill-apply` → the apply job, logged as `AUDIT` (**409** another job active, or not a finished fill job).
+  Review before writing: the rows also carry `id, recipients, size, attachments, selected, forced`, the list takes
+  `folder, q, sort, order, selected` and answers `selected, selected_bytes, selected_forced`;
+  `PUT /api/jobs/{id}/missing/selection {selected, ids?, kind?, status?, weak?, folder?, q?}` ticks rows of a finished dry
+  run (kept on it), `GET /api/jobs/{id}/missing/summary` is the confirmation step, `GET /api/jobs/{id}/missing/{row}/preview`
+  reads one item at the source (header, text, attachment names), and `fill-apply {into?, recovered_folder?}` from a dry run
+  writes only the rows ticked (**409** none), weak matches ticked included (`forced`); rows not ticked end `not_selected`.
   `retry` and `retry-errors` of a fill job, and `retry-failed` of its batch, keep the mode `fill`; `POST /api/jobs/{id}/delta` refuses it (**409**). See [Fill missing](fill-missing.md).
   `GET/PUT /api/servers/{id}/policy` and `GET/PUT /api/accounts/{id}/policy`: `{policy}` (account: also `effective`); body
   `{folder_map:[{source,target}],exclude_folders:[...],date_from,date_to,max_size_mb}` plus, for a server, `window:{days?,start,end,tz}` and `rate_mb_s`;

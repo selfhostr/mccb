@@ -264,7 +264,7 @@ def test_connection_crud_never_returns_the_secret(client):
     assert c["config"] == {"tenant_id": "contoso", "client_id": "app-1", "cloud": "global"}
     assert c["has_secret"] is True and c["accounts"] == 0 and c["notes"] == "client A" and c["last_test"] is None
     assert set(c) == {"id", "name", "kind", "config", "has_secret", "notes", "last_test", "last_test_result",
-                      "accounts", "created_at", "provisioned", "secret_names"}
+                      "accounts", "targets", "can_target", "created_at", "provisioned", "secret_names"}
     assert c["secret_names"] == ["client_secret"]
     for r in (client.get("/api/source-connections"), client.get(f"/api/source-connections/{c['id']}")):
         assert r.status_code == 200 and SECRET not in r.text

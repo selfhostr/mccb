@@ -2,7 +2,7 @@
  * Fill missing (docs/fill-missing.md): the request of the dialog, and the reading of what a fill job found. Pure
  * functions, no API call: the dialog and the job panel use them, the unit tests check them.
  */
-import type { FillCounters, FillInto, FillItemStatus, FillKind, FillOptionsInput, FillReason, FillScope, FillState, Job, JobPhase, RunInput } from '../api/types.ts';
+import type { FillApplyInput, FillCounters, FillInto, FillItemStatus, FillKind, FillOptionsInput, FillReason, FillScope, FillSelectionInput, FillSort, FillState, Job, JobPhase, RunInput } from '../api/types.ts';
 
 export const FILL_KINDS: readonly FillKind[] = ['mail', 'calendar', 'contacts'];
 export const FILL_REASONS: readonly FillReason[] = ['migrated', 'import_id', 'message_id', 'uid', 'resource', 'headers', 'content'];
@@ -29,8 +29,9 @@ export function defaultRecoveredName(now: Date = new Date()): string {
 	return `${RECOVERED_PREFIX} ${now.toISOString().slice(0, 10)}`;
 }
 
+/** A separate folder by default: undoing an apply is deleting that one folder. */
 export function emptyForm(now: Date = new Date()): FillForm {
-	return { scope: 'mailbox', into: 'original', recoveredFolder: defaultRecoveredName(now), before: '', after: '' };
+	return { scope: 'mailbox', into: 'recovered', recoveredFolder: defaultRecoveredName(now), before: '', after: '' };
 }
 
 /** A real calendar day written YYYY-MM-DD (what an <input type="date"> gives), or empty. */
@@ -65,9 +66,15 @@ export function fillOptions(form: FillForm): FillOptionsInput {
 	return out;
 }
 
-/** POST /api/runs: a fill job per mailbox. A dry run (the default) writes nothing. */
-export function fillBody(ids: readonly number[], form: FillForm, dryRun = true): RunInput {
-	return { account_ids: [...ids], mode: 'fill', dry_run: dryRun, fill: fillOptions(form) };
+/** POST /api/runs: a fill job per mailbox. A dry run (the default) writes nothing. `pstId`: compare with that file instead of the mailbox's own source. */
+export function fillBody(ids: readonly number[], form: FillForm, dryRun = true, pstId: number | null = null): RunInput {
+	return { account_ids: [...ids], mode: 'fill', dry_run: dryRun, fill: fillOptions(form), ...(pstId != null ? { pst_id: pstId } : {}) };
+}
+
+/** The file a fill job compared with, when it is not the mailbox's own source. */
+export function fillFile(state: FillState | null | undefined): { id: number; filename: string } | null {
+	if (state?.pst) return state.pst;
+	return state?.pst_id != null ? { id: state.pst_id, filename: '' } : null;
 }
 
 export const isFill = (job: Pick<Job, 'mode'> | null | undefined): boolean => job?.mode === 'fill';
@@ -140,4 +147,79 @@ export function missingQuery(offset: number, kind?: FillKind | '', limit = MISSI
 	if (kind) q.set('kind', kind);
 	q.set('weak', view === 'weak' ? 'true' : 'false');
 	return q.toString();
+}
+
+/** The statuses of the rows of an apply, in the order of its report filter. */
+export const REPORT_STATUSES: readonly FillItemStatus[] = ['written', 'skipped', 'error', 'not_selected', 'pending'];
+
+/** What the list of a fill job shows: a dry run's missing items or weak matches, or the rows of an apply (its report). */
+export type ReviewView = FillView | 'report';
+
+export interface ReviewParams {
+	offset: number;
+	limit?: number;
+	view: ReviewView;
+	kind?: FillKind | '';
+	/** The report only: one status. */
+	status?: string;
+	folder?: string;
+	q?: string;
+	sort?: FillSort | '';
+	order?: 'asc' | 'desc';
+}
+
+/** The filters of the list, without paging: what "select all" and "select none" act on. */
+function reviewFilters(p: ReviewParams): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (p.kind) out.kind = p.kind;
+	if (p.view === 'report') {
+		if (p.status) out.status = p.status;
+	} else out.weak = p.view === 'weak' ? 'true' : 'false';
+	if (p.folder) out.folder = p.folder;
+	const q = (p.q ?? '').trim();
+	if (q) out.q = q;
+	return out;
+}
+
+/** GET /jobs/{id}/missing: the page, its filters and its order. */
+export function reviewQuery(p: ReviewParams): string {
+	const q = new URLSearchParams({ offset: String(Math.max(0, p.offset)), limit: String(p.limit ?? MISSING_PAGE), ...reviewFilters(p) });
+	if (p.sort) {
+		q.set('sort', p.sort);
+		q.set('order', p.order ?? 'asc');
+	}
+	return q.toString();
+}
+
+/** PUT /jobs/{id}/missing/selection for every row of the current filter. */
+export function selectionBody(selected: boolean, p: ReviewParams): FillSelectionInput {
+	const f = reviewFilters(p);
+	const body: FillSelectionInput = { selected };
+	if (f.kind) body.kind = f.kind as FillKind;
+	if (f.weak) body.weak = f.weak === 'true';
+	if (f.status) body.status = f.status;
+	if (f.folder) body.folder = f.folder;
+	if (f.q) body.q = f.q;
+	return body;
+}
+
+/** A click on a column header: the same column turns its order, another one starts on its natural order (newest, largest first). */
+export function nextSort(current: { sort: FillSort | ''; order: 'asc' | 'desc' }, key: FillSort): { sort: FillSort; order: 'asc' | 'desc' } {
+	if (current.sort === key) return { sort: key, order: current.order === 'asc' ? 'desc' : 'asc' };
+	return { sort: key, order: key === 'date' || key === 'size' || key === 'attachments' ? 'desc' : 'asc' };
+}
+
+/** A finished dry run: its rows can be ticked and unticked. */
+export function canReview(job: Pick<Job, 'mode' | 'status' | 'fill'> | null | undefined): boolean {
+	return !!job && job.mode === 'fill' && !!job.fill?.dry_run && (job.status === 'done' || job.status === 'done_with_errors');
+}
+
+/** The apply of a reviewed dry run: something ticked, and a complete comparison. */
+export function canApplySelected(job: Pick<Job, 'mode' | 'status' | 'fill'> | null | undefined, selected: number): boolean {
+	return canReview(job) && !job?.fill?.incomplete?.length && selected > 0;
+}
+
+/** POST /jobs/{id}/fill-apply: where the items go, chosen in the confirmation. */
+export function applyBody(into: FillInto, folder: string): FillApplyInput {
+	return into === 'recovered' ? { into, recovered_folder: cleanFolder(folder) } : { into };
 }

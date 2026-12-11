@@ -246,8 +246,10 @@ def cmd_fill(api: Api, a) -> int:
     for k in ("before", "after", "recovered_folder"):
         if getattr(a, k):
             opts[k] = getattr(a, k)
-    out = api.call("POST", "/api/runs", {"account_ids": a.accounts, "mode": "fill", "dry_run": not a.apply,
-                                         "fill": opts})
+    body = {"account_ids": a.accounts, "mode": "fill", "dry_run": not a.apply, "fill": opts}
+    if a.pst is not None:
+        body["pst_id"] = a.pst
+    out = api.call("POST", "/api/runs", body)
     for acc in out["accounts"]:
         who = acc.get("email") or acc["account_id"]
         if acc.get("job_id"):
@@ -381,6 +383,9 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--after", metavar="YYYY-MM-DD", help="only items dated from this day on (UTC)")
     fl.add_argument("--recovered", action="store_true", help='write below "Recovered items YYYY-MM-DD"')
     fl.add_argument("--recovered-folder", metavar="NAME", help="write below this folder instead")
+    fl.add_argument("--pst", type=int, metavar="FILE_ID",
+                    help="compare (and with --apply, write from) this uploaded file instead of the source of the "
+                         "mailbox, which keeps its own file: the OST of a mailbox migrated from its PST, for example")
     fl.add_argument("--watch", action="store_true", help="wait for the jobs and print what they found")
     fl.add_argument("--interval", type=float, default=2.0)
     fl.set_defaults(fn=cmd_fill)

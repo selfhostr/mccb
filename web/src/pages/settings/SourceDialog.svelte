@@ -12,7 +12,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { errorText } from '../../lib/api/client.ts';
 	import { docsUrl } from '../../lib/base.ts';
-	import type { CheckResult, ConnectorRole, SourceConnection } from '../../lib/api/types.ts';
+	import type { CheckResult, ConnectorRole, ProvisionAccess, SourceConnection } from '../../lib/api/types.ts';
 	import { buildConfig, buildSecrets, initialSecrets, initialValues, missingRequired, type SecretDrafts, type Values } from '../../lib/logic/connector.ts';
 	import { sharedRole, type ServerPreset } from '../../lib/logic/serverKinds.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
@@ -64,6 +64,8 @@
 	let flowing = $state<'provision' | null>(null);
 	let manualOpen = $state(false);
 	let cloud = $state('global');
+	/** Read only (a source) or read and write (a destination too): the permissions the app is created with. */
+	let access = $state<ProvisionAccess>('read');
 	$effect(() => {
 		if (!canProvision) manualOpen = true;
 	});
@@ -91,7 +93,7 @@
 	let testError = $state<string | null>(null);
 
 	const hasSecret = $derived(!!connection?.has_secret);
-	const locked = $derived((connection?.accounts ?? 0) > 0);
+	const locked = $derived((connection?.accounts ?? 0) + (connection?.targets ?? 0) > 0);
 
 	function missing(): string | null {
 		const names = missingRequired(role, values, drafts, hasSecret).map((n) => role?.fields.find((f) => f.name === n)?.label ?? n);
@@ -148,7 +150,7 @@
 >
 	{#if flowing}
 		<ProvisionPanel
-			start={() => sources.provision({ cloud, ...(name.trim() ? { name: name.trim() } : {}) })}
+			start={() => sources.provision({ cloud, access, ...(name.trim() ? { name: name.trim() } : {}) })}
 			oncancel={() => (flowing = null)}
 			onmanual={() => {
 				flowing = null;
@@ -174,6 +176,12 @@
 				<div class="min-w-0 flex-1 basis-56">
 					<p class="m-0 text-xs text-ink-2">{m.provision_connect_hint()}</p>
 				</div>
+				<Field label={m.provision_access()}>
+					<select class="input" bind:value={access} data-testid="provision-access">
+						<option value="read">{m.provision_access_read()}</option>
+						<option value="write">{m.provision_access_write()}</option>
+					</select>
+				</Field>
 				<Field label={m.provision_cloud()}>
 					<select class="input" bind:value={cloud} data-testid="provision-cloud">
 						{#each clouds as option (option)}<option value={option}>{option}</option>{/each}
