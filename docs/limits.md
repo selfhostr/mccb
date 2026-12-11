@@ -55,6 +55,11 @@
   - The Google connector was never run against Google, only against simulated servers. A Gmail message with several labels is copied once, in one folder, and the other labels are not carried. Contacts are the saved contacts only, calendars keep the time zone name without a `VTIMEZONE` block.
   - `changed_since` exists for JMAP, Google and Calendar/People sync tokens, and jobs do not use it yet.
   - A file source is one upload: a Maildir or a folder of messages must be zipped. A `.msg` is converted on a best-effort basis (no RTF-only bodies, embedded messages or OLE objects). Entries of a zip over 512 MB, with a compression ratio above 250, encrypted, or nested zips are skipped. The upload page of the UI may still filter on `.pst` and `.ost`.
+- **Fill missing** (see [Fill missing](fill-missing.md)):
+  - Exchange (EWS) and Microsoft 365 (Graph) targets were tested against simulated servers only. Run the comparison first, read the list of missing items, and write into a separate folder (`Recovered items YYYY-MM-DD`) before writing into the user's folders.
+  - Items are matched by header-level fields, never by content or size. Two different messages with the same date (within the tolerance), subject and sender count as one; a message the target changed (another subject, no `Message-ID` in common) counts as missing.
+  - A mail deleted at the target after the migration is missing and is added back: use the date range and read the list.
+  - The whole target is listed at every run, before the comparison starts. Tasks are not compared.
 - **No Swagger UI**: `/docs`, `/redoc` and `/openapi.json` are disabled (the API reference
   is in [API](api.md)).
 - **In-memory login rate limiting**: 5 failures / 5 min per IP, reset when `web` restarts.
