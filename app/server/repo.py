@@ -54,6 +54,8 @@ def job_view(r) -> dict:
         "pause_reason": r["pause_reason"] if "pause_reason" in r.keys() else None,
         # mirror job: {options, <kind>: {added, updated, deleted, skipped_by_safety, errors}, blocked} (else null)
         "mirror": db.jload(r["mirror"], None) if "mirror" in r.keys() else None,
+        # fill missing job (mode "fill"): {options, dry_run, kinds: {<kind>: counters}, folders, notes} (else null)
+        "fill": db.jload(r["fill"], None) if "fill" in r.keys() else None,
     }
 
 

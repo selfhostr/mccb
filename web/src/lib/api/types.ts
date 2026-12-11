@@ -89,7 +89,7 @@ export interface SourceSize {
 export type SourceDavProblem = 'no_server' | 'ambiguous' | 'dav_off' | 'same_mailbox';
 
 export type JobStatus = 'queued' | 'running' | 'paused' | 'stopping' | 'stopped' | 'done' | 'done_with_errors' | 'failed';
-export type JobPhase = 'precheck' | 'mail' | 'calendar' | 'contacts' | 'verify';
+export type JobPhase = 'precheck' | 'index' | 'compare' | 'mail' | 'calendar' | 'contacts' | 'verify';
 export interface StreamProgress {
 	done: number;
 	total: number;
@@ -119,6 +119,8 @@ export interface Job {
 	mode?: string | null;
 	/** Mirror job: the options, the counters by kind and what stopped it (see MirrorReport); null for the others. */
 	mirror?: MirrorReport | null;
+	/** Fill missing job (mode "fill"): its options and what the comparison found; null for the others. */
+	fill?: FillState | null;
 	/** POST /runs: a job of the mailbox that was still active is given back as it is, not created. */
 	existing?: boolean;
 	created_at?: number | null;
@@ -340,8 +342,10 @@ export interface InboxListing {
 export interface RunInput {
 	account_ids: number[];
 	name?: string;
-	mode?: 'full' | 'delta' | 'mirror';
-	/** Mirror only. true (the default on the server): nothing is written, the answer is a MirrorPlan. */
+	mode?: 'full' | 'delta' | 'mirror' | 'fill';
+	/** Fill missing only (mode "fill"): what is compared and where the missing items go. */
+	fill?: FillOptionsInput;
+	/** Mirror and fill missing. true (the default on the server): nothing is written, the answer is a MirrorPlan. */
 	dry_run?: boolean;
 	/** Mirror only: the most the run may delete on a mailbox, in percent of what the destination holds. */
 	max_delete_percent?: number;
@@ -940,4 +944,115 @@ export interface LinkResponse {
 	errors: { account_id: number; msg: string }[];
 	jobs: Job[];
 	batch_id: number | null;
+}
+
+// ------------------------------------------------------------------ fill missing (docs/fill-missing.md)
+export type FillScope = 'mailbox' | 'folder';
+export type FillInto = 'original' | 'recovered';
+export type FillKind = 'mail' | 'calendar' | 'contacts';
+export type FillReason = 'import_id' | 'message_id' | 'headers' | 'uid' | 'content' | 'migrated' | 'resource';
+
+/** The `fill` of POST /runs with mode "fill". Dates are YYYY-MM-DD (UTC midnight). */
+export interface FillOptionsInput {
+	scope?: FillScope;
+	into?: FillInto;
+	recovered_folder?: string;
+	before?: string;
+	after?: string;
+	tolerance?: number;
+}
+
+export interface FillOptions {
+	scope: FillScope;
+	into: FillInto;
+	recovered_folder: string | null;
+	before: string | null;
+	after: string | null;
+	tolerance: number;
+}
+
+export interface FillCounters {
+	source: number;
+	present: number;
+	missing: number;
+	filtered: number;
+	/** Given up by an earlier run (a crash of the source library, too large...): not compared, not a source problem. */
+	skipped?: number;
+	unreadable: number;
+	written: number;
+	errors: number;
+	/** Apply: a resource of its name found on the destination when written (DAV), left as it was. */
+	present_at_write?: number;
+	by: Partial<Record<FillReason | (string & {}), number>>;
+}
+
+export interface FillFolder {
+	kind: FillKind;
+	folder: string;
+	target: string | null;
+	source: number;
+	present: number;
+	missing: number;
+	filtered: number;
+	skipped?: number;
+	unreadable: number;
+}
+
+/** A destination folder a fill job could not list: what it holds is not counted. */
+export interface FillIncomplete {
+	kind: FillKind;
+	folder: string;
+	error: string;
+}
+
+/** Job.fill: the options of a fill job and what its comparison found (filled in as the job runs). */
+export interface FillState {
+	options: FillOptions;
+	dry_run: boolean;
+	kinds?: Partial<Record<FillKind, FillCounters>>;
+	folders?: FillFolder[];
+	notes?: string[];
+	/** Destination folders that could not be listed: the comparison is incomplete (a dry run), an apply refuses. */
+	incomplete?: FillIncomplete[];
+	target_folders?: Partial<Record<FillKind, { folders: number; items: number }>>;
+	started_at?: number | null;
+	finished_at?: number | null;
+}
+
+export type FillBlockCode = 'unknown_account' | 'job_active' | 'no_index' | 'source_problem' | 'no_kind';
+
+export interface FillAccount {
+	account_id: number;
+	email: string | null;
+	ready: boolean;
+	blocked: { code: FillBlockCode | (string & {}); message: string; job_id?: number }[];
+	notes?: { code: string; message: string }[];
+	job_id?: number;
+}
+
+/** The answer of POST /runs with mode "fill": a job per mailbox that may have one, the others blocked. */
+export interface FillRun {
+	accounts: FillAccount[];
+	jobs: Job[];
+}
+
+export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content';
+
+export interface FillItem {
+	kind: FillKind;
+	folder: string;
+	target: string | null;
+	item_key: string;
+	date: number | null;
+	sender: string | null;
+	subject: string | null;
+	status: FillItemStatus | (string & {});
+	error: string | null;
+}
+
+/** GET /api/jobs/{id}/missing */
+export interface FillItems {
+	total: number;
+	items: FillItem[];
+	incomplete?: FillIncomplete[];
 }

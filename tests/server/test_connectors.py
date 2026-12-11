@@ -386,6 +386,9 @@ def test_rerun_sends_nothing_again(client, mem):
 def test_pause_then_resume_without_duplicates(client, mem):
     from app.server import db
     aid, box_, store = memory_account(client, {"INBOX": 30})
+    # one connection: while the 5th write waits for the database to take the pause, no other connection goes on
+    # writing (two of them finished all 30 tiny items in that time, now and then)
+    db.ex("UPDATE servers SET workers=1")
     jid = start(client, aid)
     calls = []
 

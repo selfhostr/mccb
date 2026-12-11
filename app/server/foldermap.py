@@ -158,7 +158,23 @@ class Mapper:
         return out
 
 
-def plan_mapped(plan_fn: Callable[[list], dict], folders: list, mapper: Mapper | None) -> dict:
+class Under:
+    """Fill missing into a separate folder: every mail folder lands below `root`, with the tree the mapping gives it
+    and no special-use role (the Sent of the source goes to "<root>/Sent Items", not to the Sent of the target)."""
+
+    def __init__(self, mapper: Mapper | None, root: str):
+        self.mapper = mapper or Mapper()
+        self.root = root
+
+    def resolve(self, folders: list) -> list[Mapped]:
+        out = self.mapper.resolve(folders)
+        for m in out:
+            m.path = [self.root, *m.path]
+            m.special = None
+        return out
+
+
+def plan_mapped(plan_fn: Callable[[list], dict], folders: list, mapper: "Mapper | Under | None") -> dict:
     """Runs a target planner (`plan_fn(folders) -> {folder_key(f.path): plan}`) on the mapped folders and returns
     its answer keyed by the key of each ORIGINAL folder."""
     from .runner import folder_key

@@ -15,8 +15,8 @@ import httpx
 
 from . import exchange_base as xb
 from . import oauth, pim, registry
-from .base import (CALENDAR, CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INTERNAL_DATE, CAP_INVENTORY,
-                   CAP_MIRROR, CAP_PARALLEL, CAP_RULES, CAP_SET_FLAGS, CAP_UPDATE, CONTACTS, DELETE_SOFT, DELETE_TRASH,
+from .base import (CALENDAR, CAP_DELETE, CAP_FLAGS, CAP_FOLDERS, CAP_INCREMENTAL, CAP_INDEX, CAP_INTERNAL_DATE,
+                   CAP_INVENTORY, CAP_MIRROR, CAP_PARALLEL, CAP_RULES, CAP_SET_FLAGS, CAP_UPDATE, CONTACTS, DELETE_SOFT, DELETE_TRASH,
                    MAIL, MIRROR_DELETED_FLAG, TASKS, Changes, ConnectorError, FetchedItem, FolderPlan, Listing,
                    OutgoingItem, RemoteItem, Source, SourceFolder, SourceItem, Target, TargetSession, subject_of)
 
@@ -35,6 +35,20 @@ TAG_FLAG, TAG_VERB, TAG_MSGFLAGS, TAG_DELIVERY, TAG_SUBMIT, TAG_HIDDEN = (
 MSGFLAG_READ, MSGFLAG_UNSENT = 1, 8
 KIND_OF_CLASS = {"ipf.note": MAIL, "ipf": MAIL, "ipf.appointment": CALENDAR, "ipf.contact": CONTACTS,
                  "ipf.task": TASKS}
+FOLDER_TAG_KIND = {"CalendarFolder": CALENDAR, "ContactsFolder": CONTACTS, "TasksFolder": TASKS}
+
+
+def index_kind(folder_class: str | None, tag: str = "Folder") -> str | None:
+    """The kind of items a folder holds, for fill missing: every mail folder counts (IPF.Note and its subclasses such
+    as IPF.Note.OutlookHomepage, IPF.Imap, and a plain folder without a class, as IMAP clients create them)."""
+    cls = (folder_class or "").strip().lower()
+    if not cls:
+        return FOLDER_TAG_KIND.get(tag, MAIL if tag == "Folder" else None)
+    if cls in ("ipf", "ipf.imap") or cls == "ipf.note" or cls.startswith("ipf.note."):
+        return MAIL
+    return KIND_OF_CLASS.get(cls)
+
+
 WELL_KNOWN_SPECIAL = {"inbox": "inbox", "sentitems": "sent", "drafts": "drafts", "deleteditems": "trash",
                       "junkemail": "junk"}
 WELL_KNOWN_DEFAULT = {"calendar": CALENDAR, "contacts": CONTACTS, "tasks": TASKS}
@@ -799,6 +813,23 @@ def mail_xml(raw: bytes, import_id: str, flags: list[str], when: datetime | None
     return "<t:Message>" + "".join(parts) + "</t:Message>"
 
 
+# fill missing: the fields index() reads (no body, no MIME). The import id is MccbImportId, or the X-PST-Import-Id
+# header of the MIME, which Exchange keeps as a property of the internet headers set.
+IMPORT_HEADER = "X-PST-Import-Id"
+HEADER_URI = (f'<t:ExtendedFieldURI DistinguishedPropertySetId="InternetHeaders" PropertyName="{IMPORT_HEADER}" '
+              'PropertyType="String"/>')
+_INDEX_FIELDS = {
+    MAIL: ('<t:FieldURI FieldURI="message:InternetMessageId"/><t:FieldURI FieldURI="item:DateTimeSent"/>'
+           '<t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURI FieldURI="message:From"/>'
+           '<t:FieldURI FieldURI="item:Subject"/>' + IMPORT_URI + HEADER_URI),
+    CALENDAR: ('<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/>'
+               '<t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/>'
+               '<t:FieldURI FieldURI="calendar:UID"/><t:FieldURI FieldURI="calendar:StartTimeZone"/>' + IMPORT_URI),
+    CONTACTS: ('<t:FieldURI FieldURI="contacts:DisplayName"/><t:FieldURI FieldURI="contacts:EmailAddresses"/>'
+               + IMPORT_URI),
+}
+
+
 # ------------------------------------------------------------------ source
 _LIST_COMMON = ('<t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="item:Size"/>')
 _LIST_FIELDS = {
@@ -1253,6 +1284,7 @@ class EwsSession(TargetSession):
         self.client: EwsClient | None = None
         self._ids: dict[str, str] = {}  # folder path text -> id
         self._ours: dict[str, str] = {}  # item id -> import id, as inventory() saw them
+        self._index_ids: dict[str, str] = {}  # fill missing: spec -> folder id, as index_folders() found them
 
     @property
     def connected(self) -> bool:
@@ -1484,6 +1516,100 @@ class EwsSession(TargetSession):
                        f"<t:Constant Value={value}/></t:Contains>")
         return self._restriction_ids(target, restriction, 1)[1]
 
+    # -- fill missing (CAP_INDEX): every item of a folder, whoever wrote it, header-level fields only. Read only.
+    def index_folders(self, kind: str) -> list[str]:
+        """Every folder of this kind below the root of the mailbox (Deleted Items, Junk and nested folders included,
+        search folders left out), once each, as "kind:path" specs; index() reads each by the id found here."""
+        from ..server.runner import folder_key
+        rows = self._c().find_folders(self._c().distinguished("msgfolderroot"), deep=True)
+        names: dict[str, tuple[str, str]] = {}
+        for el in rows:
+            ident = el.find(t_("FolderId"))
+            if ident is not None:
+                up = el.find(t_("ParentFolderId"))
+                names[ident.get("Id") or ""] = (_text(el, "DisplayName"), up.get("Id") if up is not None else "")
+        out: list[str] = []
+        for el in rows:
+            ident = el.find(t_("FolderId"))
+            fid = ident.get("Id") if ident is not None else ""
+            if not fid or _local(el.tag) == "SearchFolder" or index_kind(_text(el, "FolderClass"), _local(el.tag)) != kind:
+                continue
+            path, cur, hops = [], fid, 0
+            while cur in names and hops < 64:
+                name, cur = names[cur]
+                path.insert(0, name)
+                hops += 1
+            if not path or cur in names:
+                continue
+            spec = f"{kind}:{folder_key(path)}"
+            if spec in self._index_ids:
+                continue
+            self._index_ids[spec] = fid
+            out.append(spec)
+        return out
+
+    def _index_page(self, target: str, props: str) -> Iterator:
+        offset = 0
+        while True:
+            msg = self._c().one(
+                f'<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>'
+                f"{props}</t:AdditionalProperties></m:ItemShape>"
+                f'<m:IndexedPageItemView MaxEntriesReturned="{PAGE}" Offset="{offset}" BasePoint="Beginning"/>'
+                f"<m:ParentFolderIds>{target}</m:ParentFolderIds></m:FindItem>")
+            root = msg.find(m_("RootFolder"))
+            if root is None:
+                return
+            box = root.find(t_("Items"))
+            got = list(box) if box is not None else []
+            yield from got
+            if root.get("IncludesLastItemInRange", "true").lower() == "true" or not got:
+                return
+            offset += len(got)
+
+    def index(self, folder: str, kind: str) -> list:
+        from ..server import fillmatch
+        kind = xb.parse_spec(folder)[0] or kind
+        try:
+            fid = self._index_ids.get(folder)
+            target = f"<t:FolderId Id={quoteattr(fid)}/>" if fid else self._folder_xml(folder)
+            out = []
+            if kind == MAIL:
+                for el in self._index_page(target, _INDEX_FIELDS[MAIL]):
+                    ext = _ext_values(el)
+                    box = el.find(t_("From"))
+                    sender = box.findtext(f"{t_('Mailbox')}/{t_('EmailAddress')}") if box is not None else None
+                    out.append(fillmatch.mail_entry(
+                        folder, _text(el, "InternetMessageId") or None,
+                        _text(el, "DateTimeSent") or _text(el, "DateTimeReceived") or None, sender,
+                        _text(el, "Subject"), ext.get(xb.IMPORT_PROP) or ext.get(IMPORT_HEADER) or None))
+                return out
+            ids = [i.get("Id") for el in self._index_page(target, "") for i in [el.find(t_("ItemId"))]
+                   if i is not None and i.get("Id")]
+            shape = f"<t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{_INDEX_FIELDS[kind]}</t:AdditionalProperties>"
+            for i in range(0, len(ids), GET_BATCH):
+                for _rid, el in self._c().get_items(ids[i:i + GET_BATCH], shape):
+                    if el is None:
+                        continue  # gone since the listing
+                    mark = _ext_values(el).get(xb.IMPORT_PROP) or None
+                    if kind == CALENDAR:
+                        if _local(el.tag) != "CalendarItem":
+                            continue
+                        try:
+                            e = event_from_xml(el, [])
+                        except ConnectorError:
+                            continue  # no start or end: nothing to compare it by
+                        out.append(fillmatch.entry_from_event(folder, e, mark))
+                    elif kind == CONTACTS:
+                        if _local(el.tag) != "Contact":
+                            continue
+                        out.append(fillmatch.entry_from_contact(folder, contact_from_xml(el, ""), mark))
+            return out
+        except ConnectorError as e:
+            if e.kind == ConnectorError.FOLDER_MISSING:
+                self._index_ids.pop(folder, None)
+                return []
+            raise
+
     # -- mirror: only items carrying OUR MccbImportId, checked on the server right before any change
     def inventory(self, folder: str, namespace: str, names: set[str] | None = None) -> dict[str, list[RemoteItem]]:
         """{import id: [RemoteItem(item id, flags, ChangeKey)]} of the items of the folder written by us under this
@@ -1695,7 +1821,7 @@ class EwsTarget(Target):
     # no CAP_READBACK: Exchange rewrites the MIME it stores, a re-read never hashes the same
     # mirror: no CAP_MOVE (a mail moved at the source is deleted from the old folder and copied to the new one)
     capabilities = frozenset({CAP_FOLDERS, CAP_FLAGS, CAP_INTERNAL_DATE, CAP_PARALLEL, CAP_INVENTORY, CAP_DELETE,
-                              CAP_UPDATE, CAP_SET_FLAGS})
+                              CAP_UPDATE, CAP_SET_FLAGS, CAP_INDEX})
 
     def __init__(self, config: dict, secrets: dict, ctx: dict | None = None):
         self.config = config

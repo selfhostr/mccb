@@ -114,3 +114,42 @@ def test_run_with_watch_gives_the_worst_exit_code(cli):
 
 def test_human_sizes(cli):
     assert cli.human(512) == "512 B" and cli.human(2048) == "2.0 KB" and cli.human(None) == "?"
+
+
+def test_fill_is_a_dry_run_unless_asked(cli, capsys):
+    p = cli.build_parser()
+    a = p.parse_args(["fill", "7", "--before", "2026-11-30", "--recovered"])
+    api = FakeApi({("POST", "/api/runs"): {"accounts": [{"account_id": 7, "email": "jane@example.com", "ready": True,
+                                                          "blocked": [], "notes": [], "job_id": 40}],
+                                            "jobs": [{"id": 40, "account_id": 7}]}})
+    assert cli.cmd_fill(api, a) == 0
+    body = api.calls[0][2]
+    assert body["mode"] == "fill" and body["dry_run"] is True
+    assert body["fill"] == {"scope": "mailbox", "into": "recovered", "before": "2026-11-30"}
+    assert "job 40 (dry run)" in capsys.readouterr().out
+    a = p.parse_args(["fill", "7", "--apply", "--scope", "folder"])
+    cli.cmd_fill(api, a)
+    assert api.calls[1][2]["dry_run"] is False and api.calls[1][2]["fill"]["scope"] == "folder"
+
+
+def test_fill_refused_exits_4(cli, capsys):
+    a = cli.build_parser().parse_args(["fill", "7"])
+    api = FakeApi({("POST", "/api/runs"): {"accounts": [{"account_id": 7, "email": None, "ready": False, "notes": [],
+                                                          "blocked": [{"code": "no_index", "message": "no index"}]}],
+                                            "jobs": []}})
+    assert cli.cmd_fill(api, a) == 4
+    assert "no_index" in capsys.readouterr().err
+
+
+def test_missing_lists_every_page_and_csv(cli, capsys):
+    pages = [{"total": 2, "items": [{"kind": "mail", "folder": "INBOX", "date": 1709294400, "sender": "a@example.com",
+                                     "subject": "Hello", "status": "missing"}]},
+             {"total": 2, "items": [{"kind": "mail", "folder": "Sent", "date": None, "sender": None,
+                                     "subject": "Re: Hello", "status": "missing"}]}]
+    api = FakeApi({("GET", "/api/jobs/5/missing"): lambda: pages.pop(0),
+                   ("GET", "/api/jobs/5/missing.csv"): "﻿kind,folder\r\nmail,INBOX\r\n"})
+    assert cli.cmd_missing(api, cli.build_parser().parse_args(["missing", "5"])) == 0
+    out = capsys.readouterr().out
+    assert "2024-03-01 12:00\ta@example.com\tHello" in out and "Re: Hello" in out
+    assert cli.cmd_missing(api, cli.build_parser().parse_args(["missing", "5", "--csv"])) == 0
+    assert capsys.readouterr().out == "kind,folder\r\nmail,INBOX\r\n"
