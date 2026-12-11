@@ -26,6 +26,9 @@ class EndpointIn(BaseModel):
     # Read through (source) or write to (target) this connection, a tenant (config: the mailbox fields only).
     # Omitted: the account's own settings, any link is dropped.
     connection_id: int | None = None
+    # PUT /accounts/{id}/target only, when the root folder changes: true sends everything again under the new one,
+    # false keeps what was written where it is. Omitted: such a change is refused (409, code root_folder_changed)
+    resend: bool | None = None
 
 
 class ProbeIn(BaseModel):
@@ -116,6 +119,8 @@ def put_source(aid: int, body: EndpointIn):
     else:
         current = _stored(r["source_secret_enc"]) if r["source_kind"] == kind else {}
         config, secrets = _validated(kind, "source", body.config, current, body.secrets)
+        if target_links.same_mailbox(r, source=(kind, config)):
+            raise HTTPException(422, target_links.SAME_MAILBOX_MSG)
         db.ex("UPDATE accounts SET source_kind=?, source_config=?, source_secret_enc=?, source_connection_id=NULL "
               "WHERE id=?", (kind, db.jdump(config), wiring.dump_secrets(secrets), aid))
     return _source_set(aid)
@@ -154,6 +159,8 @@ def _link_source(r, body: EndpointIn) -> None:
     except ConnectorError as e:
         raise HTTPException(422, str(e)) from e
     config = {k: v for k, v in merged.items() if k in mailbox}
+    if target_links.same_mailbox(r, source=(kind, merged)):
+        raise HTTPException(422, target_links.SAME_MAILBOX_MSG)
     db.ex("UPDATE accounts SET source_kind=?, source_config=?, source_secret_enc=NULL, source_connection_id=? "
           "WHERE id=?", (kind, db.jdump(config), conn["id"], r["id"]))
 
@@ -186,8 +193,9 @@ def get_target(aid: int):
 @router.put("/accounts/{aid:int}/target")
 def put_target(aid: int, body: EndpointIn):
     """Own target of the account (kind null: back to its server), or a connection (a tenant) it writes to with
-    `connection_id` (config: the mailbox fields only). Another mailbox means everything must be sent again, as when
-    the server of an account changes."""
+    `connection_id` (config: the mailbox fields only). Another mailbox (identity of the target: tenant and mailbox,
+    without case) means everything must be sent again, as when the server of an account changes; any other setting
+    keeps what was written. Another root folder is asked (`resend`, see target_links.after_change)."""
     r = _account(aid)
     _idle(aid)
     srv = db.q1("SELECT connection_id FROM servers WHERE id=?", (r["server_id"],))
@@ -201,23 +209,26 @@ def put_target(aid: int, body: EndpointIn):
         conn = target_links.connection_row(body.connection_id)
         if body.kind and body.kind != conn["kind"]:
             raise HTTPException(422, f"this connection is for '{conn['kind']}'")
-        target_links.link(r, conn, body.config)
+        _, mine = target_links.linked_config(conn, body.config, r["email"])
+        if target_links.same_mailbox(r, target=(conn["kind"], {**mine, **(db.jload(conn["config"], {}) or {})})):
+            raise HTTPException(422, target_links.SAME_MAILBOX_MSG)
+        target_links.link(r, conn, body.config, body.resend)
         return repo.get_account(aid)
-    old = (r["target_kind"], db.jload(r["target_config"], None), r["target_connection_id"])
     if not body.kind:
+        forget = target_links.after_change(r, None, None, body.resend)
         db.ex("UPDATE accounts SET target_kind=NULL, target_config=NULL, target_secret_enc=NULL, "
               "target_connection_id=NULL WHERE id=?", (aid,))
-        new = (None, None, None)
     else:
         linked = r["target_connection_id"] is not None
         current = _stored(r["target_secret_enc"]) if r["target_kind"] == body.kind and not linked else {}
         config, secrets = _validated(body.kind, "target", body.config, current, body.secrets)
+        if target_links.same_mailbox(r, target=(body.kind, config)):
+            raise HTTPException(422, target_links.SAME_MAILBOX_MSG)
+        forget = target_links.after_change(r, body.kind, config, body.resend)
         db.ex("UPDATE accounts SET target_kind=?, target_config=?, target_secret_enc=?, target_connection_id=NULL "
               "WHERE id=?", (body.kind, db.jdump(config), wiring.dump_secrets(secrets), aid))
-        new = (body.kind, config, None)
-    if old != new:
-        db.ex("DELETE FROM items WHERE account_id=?", (aid,))
-        planning.forget_cursors(aid)
+    if forget:
+        target_links.forget_items(aid)
     return repo.get_account(aid)
 
 
@@ -234,8 +245,9 @@ def test_connector(kind: str, body: ProbeIn):
             raise HTTPException(422, f"this connection is for '{conn['kind']}'")
         if body.role == "target":
             _, own = target_links.linked_config(conn, body.config)
-        else:
-            own = body.config or {}
+        else:  # the mailbox fields only: the connection's own come from it, never from the form
+            shared = {f.name for f in registry.split_fields(registry.role_of(kind, "source"), "connection")}
+            own = {k: v for k, v in (body.config or {}).items() if k not in shared}
         try:
             config = registry.normalize_config(registry.role_of(kind, body.role),
                                                {**own, **(db.jload(conn["config"], {}) or {})})
@@ -266,9 +278,10 @@ def test_connector(kind: str, body: ProbeIn):
             session.connect()
             check = getattr(session, "write_problem", None)  # read access only (a tenant without write roles)
             problem = check(MAIL) if check is not None else None
-            if problem:
-                return {"ok": False, "error_kind": ConnectorError.CONFIG, "msg": problem}
-            return {"ok": True, "msg": "connection successful", "quota": session.quota(), **session.info()}
+            out = {"ok": True, "msg": "connection successful", "quota": session.quota(), **session.info()}
+            if problem:  # reached and readable: fill missing can compare, writing is refused until granted
+                out["warning"] = problem
+            return out
         finally:
             session.close()
     except ConnectorError as e:

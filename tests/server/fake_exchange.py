@@ -923,6 +923,9 @@ class FakeEntra(FakeGraph):
             app.update(body)
             self.patches.append((g.group(1), body))
             return httpx.Response(204)
+        if (g := re.match(r"^/v1\.0/servicePrincipals/([^/]+)$", path)) and method == "GET":
+            sp = self.service_principals.get(g.group(1))
+            return httpx.Response(200, json=sp) if sp else self._err(404, "Request_ResourceNotFound")
         if (g := re.match(r"^/v1\.0/servicePrincipals/([^/]+)/appRoleAssignments$", path)) and method == "GET":
             return httpx.Response(200, json={"value": [{**a, "id": f"asg-{n}"} for n, a in enumerate(self.assignments)
                                                        if a["principalId"] == g.group(1)]})

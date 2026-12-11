@@ -79,6 +79,9 @@ class Worker:
             r = c.execute(
                 "SELECT j.id FROM jobs j WHERE j.status='queued' AND NOT EXISTS ("
                 " SELECT 1 FROM jobs k WHERE k.account_id=j.account_id AND k.id<>j.id AND k.status IN ('running','stopping'))"
+                # nor while another job writes to the same mailbox (target_links.job_key: a tenant mailbox above all)
+                " AND (j.target_key IS NULL OR NOT EXISTS (SELECT 1 FROM jobs k WHERE k.target_key=j.target_key"
+                " AND k.id<>j.id AND k.status IN ('running','stopping')))"
                 " ORDER BY j.priority DESC, j.id LIMIT 1").fetchone()
             if not r:
                 return None

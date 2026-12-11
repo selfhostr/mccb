@@ -510,6 +510,9 @@ class JobRunner:
         self.job = db.q1("SELECT * FROM jobs WHERE id=?", (job_id,))
         self.mode = self.job["mode"]
         self.acc = db.q1("SELECT * FROM accounts WHERE id=?", (self.job["account_id"],))
+        if self.acc is not None and self.mode == "fill":  # compared with another file than the mailbox's own
+            from . import fill
+            self.acc = fill.with_file(self.acc, (fill.state_of(self.job) or {}).get("pst_id"))
         self.srv = db.q1("SELECT * FROM servers WHERE id=?", (self.acc["server_id"],)) if self.acc else None
         self.pst_row = db.q1("SELECT * FROM psts WHERE id=?", (self.acc["pst_id"],)) if self.acc and self.acc["pst_id"] else None
         self.account_id = self.acc["id"] if self.acc else None
