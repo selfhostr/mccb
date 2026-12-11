@@ -420,6 +420,8 @@ class ConnectorJobRunner(JobRunner):
         self.set_phase("precheck")
         self._free_bytes = None
         dry_fill = self._fill_dry()
+        if not dry_fill:
+            self._write_rights(phases)
         for phase in phases:
             session = self.targets[phase].session()
             if dry_fill:  # reads only, nothing created (a DAV discovery plans without creating)
@@ -461,6 +463,34 @@ class ConnectorJobRunner(JobRunner):
             self.log(f"Target for {phase}: connection OK")
         db.ex("UPDATE accounts SET status='ok', last_test=? WHERE id=?", (time.time(), self.account_id))
         self.check()
+
+    def _write_rights(self, phases: list[str]) -> None:
+        """A target that can tell it may not write a kind (Graph: the application roles of its token) stops the job
+        before anything is written, naming the permission. Tasks only drop out of the run (optional, as for a
+        source). Reading the target, as a dry run of fill missing does, needs no write right: not asked then."""
+        for phase in list(phases):
+            session = self.targets[phase].session()
+            check = getattr(session, "write_problem", None)
+            if check is None:
+                continue
+            try:
+                problem = check(phase)
+                notes = session.write_notes() if phase == MAIL and hasattr(session, "write_notes") else []
+            except ConnectorError as e:
+                raise JobFailed(f"Target ({phase}): {e}") from e
+            finally:
+                session.close()
+            for note in notes:
+                self.log(f"Target for {phase}: {note}", "warning")
+            if problem is None:
+                continue
+            if phase == TASKS:
+                self.log(f"Target for tasks: {problem}. Tasks are left out of this run", "warning")
+                self.report["warnings"].append(f"tasks not copied: {problem}")
+                phases.remove(phase)
+                self.totals[CARRIED[TASKS]] = 0
+                continue
+            raise JobFailed(f"Target ({phase}): {problem}")
 
     # ------------------------------------------------------------ one phase
     def _rows(self, kind: str, fkey: str, path: list[str]) -> dict[str, dict]:

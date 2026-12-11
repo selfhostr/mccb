@@ -353,6 +353,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     """Migrations: psts.source/origin/received_bytes/fetch_spec, jobs.rate_bytes, jobs.tuning, servers.tuning/builders,
     items(pst_id) -> items(pst_key = PST fingerprint), kv keys `pst:<id>:crash_skips` -> `pst:<sha>:...`,
     accounts.source_* / target_* (NULL: the PST of the account, written to its server), accounts.source_connection_id,
+    accounts.target_connection_id and servers.connection_id (a tenant used as destination),
     items.source_ref and the
     planning columns: servers.policy / accounts.policy (JSON: folder mapping, filters, allowed hours, bandwidth),
     jobs.batch_id / jobs.priority / jobs.pause_reason (see docs/planning.md)."""
@@ -373,6 +374,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # JSON {app_object_id, sp_object_id, created_at}: the Entra app was created by "Connect with Microsoft" (not secret).
     # Only for a source_connections table created before the column (SCHEMA has it).
     _add_column(conn, "source_connections", "provisioned TEXT")
+    # NULL: the account's own target (target_config + target_secret_enc) or its server; set: the connection-scoped
+    # settings and the secrets of its target come from that source_connections row (a tenant used as destination).
+    # No FK, as for source_connection_id: deleting a connection in use is refused by the API
+    _add_column(conn, "accounts", "target_connection_id INTEGER")
+    # set: the server is the internal one of that connection (a tenant used as destination, see tenant_server()):
+    # it holds the accounts whose target is the connection, and is not listed on the Servers page
+    _add_column(conn, "servers", "connection_id INTEGER")
     _add_column(conn, "items", "source_ref TEXT")
     # mirror mode (docs/planning.md "Mirror"): accounts.opt_mirror opts the account in; items.version is the version of
     # the item at the source when it was last written (mail: its flags, others: etag or equivalent); items.stamp is the
