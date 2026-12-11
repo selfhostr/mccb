@@ -12,6 +12,7 @@
 	import Contact from '@lucide/svelte/icons/contact';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import GitCompareArrows from '@lucide/svelte/icons/git-compare-arrows';
+	import ListPlus from '@lucide/svelte/icons/list-plus';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Mail from '@lucide/svelte/icons/mail';
 	import Play from '@lucide/svelte/icons/play';
@@ -50,11 +51,13 @@
 		onedit: (account: Account) => void;
 		onstart: (account: Account) => void;
 		onmirror: (id: number) => void;
+		/** Opens fill missing for this mailbox (compare with the destination, add what it lacks). */
+		onfill: (id: number) => void;
 		/** Inside a job's panel, whose own actions already offer the mirror resync. */
 		inJob?: boolean;
 	}
 
-	let { id, ondetails, onupload, onroute, onedit, onstart, onmirror, inJob = false }: Props = $props();
+	let { id, ondetails, onupload, onroute, onedit, onstart, onmirror, onfill, inJob = false }: Props = $props();
 
 	let last: Account | undefined;
 	const account = $derived.by(() => (last = data.accounts.get(id) ?? last) as Account);
@@ -292,6 +295,13 @@
 			<div><Button icon={GitCompareArrows} onclick={() => onmirror(id)} data-testid="account-mirror-resync">{m.migrations_mirror_resync()}</Button></div>
 		{/if}
 	</section>
+
+	{#if !running && !inJob}
+		<section class="flex flex-col gap-2" data-testid="step-fill">
+			<p class="m-0 text-xs text-ink-2">{m.migrations_fill_hint()}</p>
+			<div><Button icon={ListPlus} onclick={() => onfill(id)} data-testid="account-fill">{m.migrations_fill_action()}</Button></div>
+		</section>
+	{/if}
 
 	{#if !running}
 		<div class="flex flex-col gap-2 border-t border-line pt-4" data-testid="step-start">

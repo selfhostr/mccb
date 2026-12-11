@@ -298,6 +298,10 @@ export function reset(options = {}) {
 		mirrorScenarios: new Map(),
 		mirrorCalls: [],
 		mirrorOutcomes: new Map(),
+		// Fill missing: the requests (POST /runs mode fill, fill-apply), a block per mailbox id set by tests, the missing items of each job.
+		fillCalls: [],
+		fillBlocks: new Map(),
+		fillItems: new Map(),
 		next2: { plan: 1, compare: 1, batch: 1, token: 1 },
 		// The demo runs jobs slowly enough to watch them.
 		demo: options.demo === true
@@ -475,6 +479,89 @@ function startJob(account) {
 	return job;
 }
 
+
+// ------------------------------------------------------------------ fill missing (docs/fill-missing.md)
+const FILL_BLOCKS = {
+	unknown_account: 'unknown mailbox',
+	job_active: 'a job of this mailbox is not over: wait for it or stop it',
+	no_index: 'the target cannot list what it holds: fill missing is not available for this route (see docs/connectors.md)',
+	source_problem: 'no valid PST linked',
+	no_kind: 'no kind to compare'
+};
+
+/** What the comparison of a mailbox finds: a few mails and a contact missing, fictional. */
+function fillMissingOf(account) {
+	const day = Date.UTC(2025, 9, 6) / 1000;
+	const local = account.email.split('@')[0];
+	const mail = [
+		['Inbox', 'Inbox', 'carol@example.com', 'Quarterly figures, final version', 0],
+		['Inbox', 'Inbox', 'dave@example.net', 'Re: Delivery schedule for the new site', 1],
+		['Inbox/Projects', 'Inbox/Projects', 'erin@example.org', 'Minutes of the kick-off meeting', 2],
+		['Sent Items', 'Sent Items', `${local}@example.com`, 'Signed contract attached', 3]
+	].map(([folder, target, sender, subject, i]) => ({ kind: 'mail', folder, target, item_key: `m${i}`, date: day - i * 86400 * 3, sender, subject, status: 'missing', error: null }));
+	const contacts = [{ kind: 'contacts', folder: 'Contacts', target: 'Contacts', item_key: 'c1', date: null, sender: null, subject: 'Frank Example', status: 'missing', error: null }];
+	return [...mail, ...contacts];
+}
+
+function fillState(options, dry, items) {
+	const n = (kind) => items.filter((i) => i.kind === kind).length;
+	const kinds = {
+		mail: { source: 1240, present: 1240 - n('mail'), missing: n('mail'), filtered: 0, unreadable: 0, written: 0, errors: 0, by: { message_id: 1198, headers: 38 } },
+		calendar: { source: 96, present: 96, missing: 0, filtered: 0, unreadable: 0, written: 0, errors: 0, by: { uid: 90, content: 6 } },
+		contacts: { source: 41, present: 41 - n('contacts'), missing: n('contacts'), filtered: 0, unreadable: 0, written: 0, errors: 0, by: { uid: 12, content: 28 } }
+	};
+	const folders = [
+		{ kind: 'mail', folder: 'Inbox', target: 'Inbox', source: 820, present: 818, missing: 2, filtered: 0, unreadable: 0 },
+		{ kind: 'mail', folder: 'Inbox/Projects', target: 'Inbox/Projects', source: 140, present: 139, missing: 1, filtered: 0, unreadable: 0 },
+		{ kind: 'mail', folder: 'Sent Items', target: 'Sent Items', source: 280, present: 279, missing: 1, filtered: 0, unreadable: 0 },
+		{ kind: 'calendar', folder: 'Calendar', target: 'Calendar', source: 96, present: 96, missing: 0, filtered: 0, unreadable: 0 },
+		{ kind: 'contacts', folder: 'Contacts', target: 'Contacts', source: 41, present: 40, missing: 1, filtered: 0, unreadable: 0 }
+	];
+	const recovered = options.into === 'recovered' ? options.recovered_folder || `Recovered items ${new Date().toISOString().slice(0, 10)}` : null;
+	return {
+		options: { scope: options.scope ?? 'mailbox', into: options.into ?? 'original', recovered_folder: recovered, before: options.before ?? null, after: options.after ?? null, tolerance: options.tolerance ?? 5 },
+		dry_run: dry,
+		kinds,
+		folders,
+		notes: [],
+		target_folders: { mail: { folders: 14, items: 1312 }, calendar: { folders: 1, items: 96 }, contacts: { folders: 1, items: 40 } },
+		started_at: Date.now() / 1000,
+		finished_at: null
+	};
+}
+
+/** A fill job: precheck, index, compare (and for an apply, the writes), in a few ticks. */
+function startFill(account, options, dry) {
+	const job = startJob(account);
+	job.mode = 'fill';
+	for (const k of Object.keys(job.progress)) job.progress[k] = { done: 0, total: 0, errors: 0 };
+	const items = fillMissingOf(account).map((i) => ({ ...i, target: i.kind === 'mail' && options.into === 'recovered' ? `${options.recovered_folder || 'Recovered items'}/${i.folder}` : i.target }));
+	job.fill = fillState(options, dry, items);
+	for (const k of ['mail', 'calendar', 'contacts']) job.fill.kinds[k] = { ...job.fill.kinds[k] };
+	state.fillItems.set(job.id, items);
+	log(job, 'info', dry ? 'Fill missing, dry run: nothing is written' : 'Fill missing: the missing items are written, nothing is deleted or changed');
+	return job;
+}
+
+/** Called instead of the normal progress of run() for a fill job. */
+function fillTick(job) {
+	const steps = job.fill.dry_run ? ['precheck', 'index', 'compare'] : ['precheck', 'index', 'compare', 'mail', 'verify'];
+	const at = steps.indexOf(job.phase);
+	if (at < steps.length - 1) {
+		job.phase = steps[at + 1];
+		job.current_folder = job.phase === 'index' ? 'Indexing Inbox' : job.phase === 'compare' ? 'Comparing Inbox' : null;
+		log(job, 'info', `Phase: ${job.phase}`);
+		return false;
+	}
+	if (!job.fill.dry_run) {
+		for (const item of state.fillItems.get(job.id) ?? []) item.status = 'written';
+		for (const k of ['mail', 'calendar', 'contacts']) job.fill.kinds[k].written = job.fill.kinds[k].missing;
+	}
+	job.fill.finished_at = Date.now() / 1000;
+	job.current_folder = null;
+	return true;
+}
+
 /** Demo only: how fast a job moves, a share of its total per tick. Absent: the quick steps of the tests. */
 const pace = new WeakMap();
 /** Demo only: the items a finished job could not carry. */
@@ -497,8 +584,10 @@ function run(job) {
 			job.started_at = Date.now() / 1000;
 			job.tuning = { mode: 'auto', builders: 2, connections: 4, fallback: false };
 		}
-		const kind = ['mail', 'calendar', 'contacts'].find((k) => job.progress[k].done < job.progress[k].total);
-		if (kind) {
+		const kind = job.mode === 'fill' ? (fillTick(job) ? null : 'fill') : ['mail', 'calendar', 'contacts'].find((k) => job.progress[k].done < job.progress[k].total);
+		if (kind === 'fill') {
+			// a step of fill missing: nothing to count
+		} else if (kind) {
 			job.phase = kind;
 			const p = job.progress[kind];
 			p.done = Math.min(p.total, p.done + Math.max(1, Math.ceil(p.total * (slow?.frac ?? 0.25))));
@@ -518,7 +607,7 @@ function run(job) {
 			}
 			log(job, 'info', `[${kind}] ${job.current_folder}: ${p.done}/${p.total}`);
 		} else {
-			job.phase = 'verify';
+			job.phase = job.mode === 'fill' ? job.phase : 'verify';
 			job.status = 'done';
 			job.finished_at = Date.now() / 1000;
 			job.eta = 0;
@@ -657,7 +746,7 @@ export async function control(path, body) {
 		reset(body);
 		return send(200, { ok: true });
 	}
-	if (path === '/__mock/state') return send(200, { testCalls: state.testCalls, runCalls: state.runCalls, uploadOrder: state.uploadOrder, intake: state.intake, intakePuts: state.intakePuts, notifyTests: state.notifyTests, routeCalls: state.routeCalls, probeCalls: state.probeCalls, fetchCalls: state.fetchCalls, cancelCalls: state.cancelCalls, retryCalls: state.retryCalls, accounts: [...state.accounts.values()].map(accountView), runBodies: state.runBodies, reorderCalls: state.reorderCalls, deltaCalls: state.deltaCalls, compareCalls: state.compareCalls, mirrorCalls: state.mirrorCalls, tokens: state.tokens, linkCalls: state.linkCalls, sourceTests: state.sourceTests, provisionCalls: state.provisionCalls, policies: { server: Object.fromEntries(state.policies.server), account: Object.fromEntries(state.policies.account) } });
+	if (path === '/__mock/state') return send(200, { testCalls: state.testCalls, runCalls: state.runCalls, uploadOrder: state.uploadOrder, intake: state.intake, intakePuts: state.intakePuts, notifyTests: state.notifyTests, routeCalls: state.routeCalls, probeCalls: state.probeCalls, fetchCalls: state.fetchCalls, cancelCalls: state.cancelCalls, retryCalls: state.retryCalls, accounts: [...state.accounts.values()].map(accountView), runBodies: state.runBodies, reorderCalls: state.reorderCalls, deltaCalls: state.deltaCalls, compareCalls: state.compareCalls, mirrorCalls: state.mirrorCalls, fillCalls: state.fillCalls, tokens: state.tokens, linkCalls: state.linkCalls, sourceTests: state.sourceTests, provisionCalls: state.provisionCalls, policies: { server: Object.fromEntries(state.policies.server), account: Object.fromEntries(state.policies.account) } });
 	if (path === '/__mock/mirror') {
 		// What the next mirror comparisons find, per mailbox id: { add, update, delete } by kind, `holds` (what the
 		// destination holds, the base of the safety limit), `block` (a code that stops the mailbox whatever the rest),
@@ -666,6 +755,11 @@ export async function control(path, body) {
 		// blocked as `source_empty` with their key until the request has it in `allow_empty_folders`; then `count` deletions are added).
 		// `min_delete_count` of the request is the number of deletions under which the percentage never blocks.
 		state.mirrorScenarios = new Map(Object.entries(body.scenarios ?? {}).map(([id, scenario]) => [Number(id), scenario]));
+		return send(200, { ok: true });
+	}
+	if (path === '/__mock/fill') {
+		// A block code per mailbox id for the next fill requests: { blocks: { 2: 'no_index' } }.
+		state.fillBlocks = new Map(Object.entries(body.blocks ?? {}).map(([id, code]) => [Number(id), code]));
 		return send(200, { ok: true });
 	}
 	if (path === '/__mock/provision') {
@@ -1044,6 +1138,29 @@ export async function handle(req) {
 		if (!plan) return fail(404, 'unknown plan');
 		return send(200, planView(plan));
 	}
+	if (path === '/runs' && m === 'POST' && json().mode === 'fill') {
+		const body = json();
+		state.fillCalls.push(body);
+		state.runBodies.push(body);
+		const dry = body.dry_run !== false;
+		const options = body.fill ?? {};
+		const accounts = [];
+		const jobs = [];
+		for (const id of body.account_ids ?? []) {
+			const account = state.accounts.get(id);
+			const active = account ? [...state.jobs.values()].find((j) => j.account_id === id && ['queued', 'running', 'paused', 'stopping'].includes(j.status)) : null;
+			const code = !account ? 'unknown_account' : active ? 'job_active' : state.fillBlocks.get(id);
+			if (code) {
+				accounts.push({ account_id: id, email: account?.email ?? null, ready: false, blocked: [{ code, message: FILL_BLOCKS[code] ?? code, ...(active ? { job_id: active.id } : {}) }], notes: [] });
+				continue;
+			}
+			const job = startFill(account, options, dry);
+			publish('job', job);
+			jobs.push(job);
+			accounts.push({ account_id: id, email: account.email, ready: true, blocked: [], notes: [], job_id: job.id });
+		}
+		return send(200, { accounts, jobs });
+	}
 	if (path === '/runs' && m === 'POST' && json().mode === 'mirror') {
 		const body = json();
 		const ids = body.account_ids ?? [];
@@ -1133,6 +1250,30 @@ export async function handle(req) {
 		if (!job) return fail(404, 'unknown job');
 		if (parts.length === 2) return send(200, job);
 		const action = parts[2];
+		if (action === 'missing' || action === 'missing.csv' || action === 'fill-apply') {
+			if (job.mode !== 'fill') return fail(409, 'not a fill missing job');
+			const items = state.fillItems.get(job.id) ?? [];
+			if (action === 'missing') {
+				const kind = url.searchParams.get('kind');
+				const status = url.searchParams.get('status');
+				const offset = Number(url.searchParams.get('offset') ?? 0);
+				const limit = Number(url.searchParams.get('limit') ?? 200);
+				const list = items.filter((i) => (!kind || i.kind === kind) && (!status || i.status === status));
+				return send(200, { total: list.length, items: list.slice(offset, offset + limit) });
+			}
+			if (action === 'missing.csv') {
+				const lines = ['kind,folder,target_folder,date_utc,from,subject,status,error', ...items.map((i) => [i.kind, i.folder, i.target, i.date ? new Date(i.date * 1000).toISOString().slice(0, 19).replace('T', ' ') : '', i.sender ?? '', i.subject ?? '', i.status, ''].join(','))];
+				return send(200, lines.join('\r\n') + '\r\n', { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="missing-items-job-${job.id}.csv"` });
+			}
+			if (m !== 'POST') return fail(405, 'method not allowed');
+			if (!['done', 'done_with_errors', 'stopped', 'failed'].includes(job.status)) return fail(409, `the job is not finished ('${job.status}')`);
+			const busy = [...state.jobs.values()].find((j) => j.account_id === job.account_id && ['queued', 'running', 'paused', 'stopping'].includes(j.status));
+			if (busy) return fail(409, `job ${busy.id} of this mailbox is not over`);
+			state.fillCalls.push({ apply: job.id });
+			const created = startFill(state.accounts.get(job.account_id), job.fill.options, false);
+			publish('job', created);
+			return send(200, created);
+		}
 		if (action === 'compare') {
 			if (parts[3] === 'csv') {
 				const c = [...state.compares.values()].filter((x) => x.job_id === job.id).pop();
