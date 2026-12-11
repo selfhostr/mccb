@@ -1,4 +1,4 @@
-import { expect, mock, noOverflow, ready, test } from './helpers';
+import { expect, mock, noOverflow, ready, row, test } from './helpers';
 import type { Page } from './helpers';
 
 test.use({ viewport: { width: 1280, height: 900 } });
@@ -77,7 +77,7 @@ test.describe('Microsoft 365 tenants', () => {
 		await expect(dialog.locator('[data-step="signin"]')).toHaveAttribute('data-state', 'done');
 		await expect(dialog.getByTestId('provision-done')).toBeVisible({ timeout: 20_000 });
 		await expect(dialog.locator('[data-check="tasks"]')).toContainText('OK');
-		expect((await state(page)).provisionCalls).toEqual([{ cloud: 'global', name: 'Fabrikam' }]);
+		expect((await state(page)).provisionCalls).toEqual([{ cloud: 'global', name: 'Fabrikam', access: 'read' }]);
 		await dialog.getByTestId('provision-migrate').click();
 		await expect(page).toHaveURL(/\/tenants\/2\/migrate/);
 	});
@@ -434,6 +434,188 @@ test.describe('Microsoft 365 tenants', () => {
 		const res = await page.request.post('/api/source-connections/1/link', { data: { server_id: 3, links: [{ account_id: id, mailbox_id: jules, manual: true }] } });
 		expect(res.status()).toBe(409);
 		expect(JSON.stringify(await res.json())).toContain('already the destination of hugo.martin@contoso.example');
+	});
+
+	test('a tenant as destination: New migration offers it next to the servers and asks the mailbox address only', async ({ page }) => {
+		await ready(page);
+		await page.getByRole('button', { name: 'New migration', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		const to = dialog.getByRole('radiogroup', { name: 'To', exact: true });
+		await to.locator('[data-kind="tenant-1"]').click();
+		await expect(dialog.getByTestId('to-tenant-hint')).toContainText('Contoso');
+		// No destination password nor login: the tenant holds the credentials.
+		await expect(dialog.getByLabel('Destination password')).toHaveCount(0);
+		await dialog.getByRole('textbox', { name: 'Source login' }).fill('ann@legacy.example');
+		await dialog.getByLabel('Source password').fill('old-pw');
+		await dialog.getByRole('textbox', { name: 'Mailbox address in the tenant' }).fill('ann@contoso.example');
+		await dialog.getByTestId('new-submit').click();
+		await expect(dialog).toHaveCount(0);
+		const panel = page.getByTestId('job-panel');
+		await expect(panel.getByTestId('step-to')).toContainText('Destination: tenant Contoso, mailbox ann@contoso.example');
+		const ann = (await state(page)).accounts.find((a: { email: string }) => a.email === 'ann@contoso.example');
+		expect(ann.target).toMatchObject({ kind: 'm365_graph', connection: { id: 1, name: 'Contoso' }, config: { mailbox: 'ann@contoso.example' } });
+		expect(ann.has_password).toBe(false);
+		// The route dialog says where it goes, and keeps it there.
+		await panel.getByTestId('account-route').click();
+		const route = page.getByRole('dialog');
+		await expect(route.getByTestId('route-target-disclosure')).toContainText('Destination: tenant Contoso, mailbox ann@contoso.example');
+	});
+
+	test('Grant write access: a tenant connected read only gains the write permissions on the same app', async ({ page }) => {
+		await ready(page, '/servers');
+		await addTenant(page);
+		const dialog = page.getByRole('dialog');
+		await dialog.getByTestId('source-name').fill('Fabrikam');
+		await expect(dialog.getByTestId('provision-access')).toHaveValue('read');
+		await dialog.getByTestId('provision-connect').click();
+		await expect(dialog.getByTestId('provision-done')).toBeVisible({ timeout: 20_000 });
+		await dialog.getByTestId('provision-close').click();
+		const item = page.locator('[data-source="Fabrikam"]');
+		await expect(item.getByTestId('source-access')).toHaveText('Read only');
+		await item.getByRole('button', { name: 'Actions for Fabrikam' }).click();
+		await page.getByRole('menuitem', { name: 'Grant write access' }).click();
+		const grant = page.getByRole('dialog');
+		await expect(grant).toContainText('No new app, no new secret');
+		await expect(grant.getByTestId('provision-code')).toHaveText('ABCD-EFGH');
+		await expect(grant.getByTestId('provision-done')).toHaveText('Write access granted', { timeout: 20_000 });
+		await grant.getByTestId('provision-close').click();
+		await expect(item.getByTestId('source-access')).toHaveText('Read and write');
+		expect((await state(page)).provisionCalls.at(-1)).toMatchObject({ grant: true, connectionId: 2 });
+	});
+
+	test('Grant write access refused: the application in use is no longer the one created, said in words', async ({ page }) => {
+		await ready(page, '/servers');
+		await addTenant(page);
+		const dialog = page.getByRole('dialog');
+		await dialog.getByTestId('source-name').fill('Fabrikam');
+		await dialog.getByTestId('provision-connect').click();
+		await expect(dialog.getByTestId('provision-done')).toBeVisible({ timeout: 20_000 });
+		await dialog.getByTestId('provision-close').click();
+		await mock(page.request, 'provision', { fail: 'app_changed' });
+		const item = page.locator('[data-source="Fabrikam"]');
+		await item.getByRole('button', { name: 'Actions for Fabrikam' }).click();
+		await page.getByRole('menuitem', { name: 'Grant write access' }).click();
+		const grant = page.getByRole('dialog');
+		await expect(grant.getByTestId('provision-panel')).toHaveAttribute('data-error-code', 'app_changed', { timeout: 20_000 });
+		await expect(grant.getByTestId('error-summary')).toContainText('is no longer the one this connection uses');
+		await expect(grant.getByTestId('error-details')).toContainText('its client ID changed');
+		await mock(page.request, 'provision', { fail: null });
+		await expect(item.getByTestId('source-access')).toHaveText('Read only');
+	});
+
+	test('a PST and an OST of one mailbox: the second file goes to the existing tenant mailbox, the first one stays in its history', async ({ page }) => {
+		const ann = await (await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } })).json();
+		expect((await page.request.put(`/api/accounts/${ann.id}/pst`, { data: { pst_id: 1 } })).ok()).toBe(true);
+		// The API says which mailbox has the address, whatever its case.
+		const dup = await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ANN@contoso.example' } });
+		expect(dup.status()).toBe(409);
+		expect((await dup.json()).detail).toMatchObject({ code: 'mailbox_exists', account_id: ann.id, pst_id: 1 });
+		const before = (await state(page)).accounts.length;
+
+		await ready(page, '/files');
+		await page.locator('li[data-pst="bob.pst"]').getByTestId('pst-migrate').click();
+		const dialog = page.getByRole('dialog');
+		await dialog.getByTestId('migrate-servers').locator('[data-kind="tenant-1"]').click();
+		// The mailboxes of the tenant that already have a file are offered apart.
+		await expect(dialog.getByTestId('migrate-with-file')).toContainText('Add to an existing mailbox (1)');
+		await dialog.getByTestId('migrate-dest-email').fill('Ann@Contoso.example');
+		await expect(dialog.getByTestId('migrate-row-exists')).toContainText('A mailbox with this address already exists in Contoso.');
+		const use = dialog.getByTestId('migrate-use-existing');
+		await expect(use).toHaveText('Use this file for the existing mailbox (the history of alice.pst is kept)');
+		await use.click();
+		await expect(dialog.getByTestId('migrate-row-exists')).toHaveCount(0);
+		await dialog.getByTestId('migrate-submit').click();
+		await expect(page).toHaveURL(new RegExp(`account=${ann.id}`));
+		const after = (await state(page)).accounts;
+		expect(after).toHaveLength(before);
+		expect(after.find((a: { id: number }) => a.id === ann.id).pst_id).toBe(2);
+	});
+
+	test('a mailbox already in the tenant, typed in New migration: the existing mailbox is used', async ({ page }) => {
+		const ann = await (await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } })).json();
+		const before = (await state(page)).accounts.length;
+		await ready(page);
+		await page.getByRole('button', { name: 'New migration', exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await dialog.getByRole('radiogroup', { name: 'To', exact: true }).locator('[data-kind="tenant-1"]').click();
+		await dialog.getByRole('textbox', { name: 'Source login' }).fill('ann@legacy.example');
+		await dialog.getByLabel('Source password').fill('old-pw');
+		await dialog.getByRole('textbox', { name: 'Mailbox address in the tenant' }).fill('ann@CONTOSO.example');
+		await dialog.getByTestId('new-use-existing').click();
+		await dialog.getByTestId('new-submit').click();
+		await expect(dialog).toHaveCount(0);
+		const after = (await state(page)).accounts;
+		expect(after).toHaveLength(before);
+		expect(after.find((a: { id: number }) => a.id === ann.id).source).toMatchObject({ kind: 'imap', config: { login: 'ann@legacy.example' } });
+	});
+
+	test('bulk edit: a mailbox in the tenant gets the new domain, never the server nor the password', async ({ page }) => {
+		const ann = await (await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } })).json();
+		await ready(page);
+		await row(page, 'alice@example.com').getByRole('checkbox').check();
+		await row(page, 'ann@contoso.example').getByRole('checkbox').check();
+		await page.getByTestId('bulk-edit').click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog.getByTestId('bulk-tenant')).toContainText('1 selected mailboxes are in a Microsoft 365 tenant');
+		await dialog.getByLabel('Destination server').selectOption({ label: 'Staging' });
+		await dialog.getByLabel('New domain of the addresses').fill('fabrikam.example');
+		await dialog.getByLabel('Same password for all').fill('new-pw');
+		await dialog.getByRole('button', { name: 'Apply to 2' }).click();
+		await expect(dialog).toHaveCount(0);
+		const { accountPuts, accounts } = await state(page);
+		expect(accountPuts.find((p: { id: number }) => p.id === ann.id).body).toEqual({ email: 'ann@fabrikam.example' });
+		expect(accountPuts.find((p: { id: number }) => p.id === 1).body).toMatchObject({ server_id: 2, email: 'alice@fabrikam.example', password: 'new-pw' });
+		// The tenant mailbox was its address: it follows.
+		expect(accounts.find((a: { id: number }) => a.id === ann.id).target.config.mailbox).toBe('ann@fabrikam.example');
+	});
+
+	test('a new root folder in the tenant asks whether everything is sent again', async ({ page }) => {
+		const ann = await (await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } })).json();
+		await ready(page, `/?account=${ann.id}`);
+		const panel = page.getByTestId('job-panel');
+		await panel.getByTestId('account-route').click();
+		const dialog = page.getByRole('dialog');
+		await dialog.locator('[data-field="root_folder"]').fill('Archive');
+		// The settings of the same tenant keep the history: no "everything is sent again" notice.
+		await expect(dialog.getByTestId('route-resend')).toHaveCount(0);
+		await dialog.getByTestId('route-save').click();
+		const ask = dialog.getByTestId('route-root-ask');
+		await expect(ask).toContainText('Send everything again under the new root folder?');
+		await expect(ask.getByTestId('route-root-resend')).toHaveText('Send everything again');
+		await ask.getByTestId('route-root-keep').click();
+		await expect(dialog).toHaveCount(0);
+		const calls = (await state(page)).routeCalls.filter((c: { id: number; role: string }) => c.id === ann.id && c.role === 'target');
+		expect(calls.map((c: { body: { resend?: boolean } }) => c.body.resend)).toEqual([undefined, false]);
+		expect(calls.at(-1).body.config.root_folder).toBe('Archive');
+	});
+
+	test('a tenant read only: the test works with a warning, said in words', async ({ page }) => {
+		const ann = await (await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } })).json();
+		const result = await (await page.request.post(`/api/accounts/${ann.id}/test`)).json();
+		expect(result.target).toMatchObject({ ok: true, warning: true });
+		await ready(page, `/?account=${ann.id}`);
+		const panel = page.getByTestId('job-panel');
+		const cell = panel.getByTestId('test-result');
+		await expect(cell).toContainText('Tenant: warning');
+		await cell.click();
+		const details = page.getByRole('dialog');
+		await expect(details.getByTestId('test-warning')).toHaveText('Works, with a warning');
+		await expect(details).toContainText('Mail.ReadWrite');
+		await page.keyboard.press('Escape');
+		await expect(details).toHaveCount(0);
+		// The test of the route says the same.
+		await panel.getByTestId('account-route').click();
+		const route = page.getByRole('dialog');
+		await route.getByTestId('route-target-test').click();
+		await expect(route.getByTestId('route-target-result')).toHaveText('Works, with a warning');
+		await expect(route.getByTestId('route-target-warning')).toContainText('Mail.ReadWrite');
+	});
+
+	test('the server filter lists the tenant mailboxes are written to', async ({ page }) => {
+		await page.request.post('/api/accounts', { data: { target_connection_id: 1, email: 'ann@contoso.example' } });
+		await ready(page, '/?server=1001');
+		await expect(row(page, 'ann@contoso.example')).toBeVisible();
+		await expect(row(page, 'alice@example.com')).toHaveCount(0);
 	});
 
 	test('phone: no horizontal scroll', async ({ page }) => {

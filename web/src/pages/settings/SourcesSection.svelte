@@ -8,6 +8,7 @@
 	import Clock from '@lucide/svelte/icons/clock';
 	import CloudOff from '@lucide/svelte/icons/cloud-off';
 	import Copy from '@lucide/svelte/icons/copy';
+	import KeyRound from '@lucide/svelte/icons/key-round';
 	import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -47,6 +48,12 @@
 		if (directory(c)) void test(c);
 	}
 	let unprovisioning = $state.raw<SourceConnection | null>(null);
+	let granting = $state.raw<SourceConnection | null>(null);
+	/** Read only or read and write, from its last test (null: not known). */
+	const writable = (c: SourceConnection): boolean | null => (results.get(c.id) ?? c.last_test_result)?.write ?? null;
+	/** Grant write access is offered for an app made by Connect with Microsoft that cannot write yet. */
+	const canGrant = (c: SourceConnection) => !!c.provisioned && (writable(c) === false || (writable(c) == null && c.provisioned.access !== 'write'));
+	const inUse = (c: SourceConnection) => c.accounts + (c.targets ?? 0);
 	let removing = $state.raw<SourceConnection | null>(null);
 	const results = new SvelteMap<number, CheckResult>();
 	const testing = new SvelteSet<number>();
@@ -103,6 +110,8 @@
 						<p class="m-0 flex flex-wrap gap-x-3 text-xs text-ink-3">
 							<span>{kindLabel(connectors.list, c.kind)}</span>
 							<span>{m.sources_accounts({ count: c.accounts })}</span>
+							{#if c.can_target}<span data-testid="source-targets">{m.sources_targets({ count: c.targets ?? 0 })}</span>{/if}
+							{#if tenant && writable(c) != null}<span data-testid="source-access">{writable(c) ? m.sources_access_write() : m.sources_access_read()}</span>{/if}
 						</p>
 					</div>
 					<div class="flex shrink-0 items-center">
@@ -114,6 +123,7 @@
 							items={[
 								{ label: m.settings_server_duplicate(), icon: Copy, onselect: () => (duplicating = c) },
 								...(tenant ? [{ label: m.sources_migrate(), icon: Shuffle, onselect: () => router.go(`/tenants/${c.id}/migrate`) }] : []),
+								...(canGrant(c) ? [{ label: m.provision_grant_menu(), icon: KeyRound, onselect: () => (granting = c) }] : []),
 								...(c.provisioned ? [{ label: m.provision_remove_menu(), icon: CloudOff, onselect: () => (unprovisioning = c) }] : []),
 								{ label: m.sources_delete(), icon: Trash2, danger: true, onselect: () => (removing = c) }
 							]}
@@ -139,12 +149,19 @@
 		<ProvisionPanel remove start={() => sources.deprovision(target.id)} oncancel={() => (unprovisioning = null)} onclose={() => (unprovisioning = null)} />
 	</Dialog>
 {/if}
+{#if granting}
+	{@const target = granting}
+	<Dialog title={m.provision_grant_title({ name: target.name })} onclose={() => (granting = null)}>
+		<p class="m-0 mb-3 text-sm text-ink-2">{m.provision_grant_text()}</p>
+		<ProvisionPanel grant start={() => sources.grantWrite(target.id)} oncancel={() => (granting = null)} onclose={() => (granting = null)} />
+	</Dialog>
+{/if}
 {#if removing}
 	{@const target = removing}
 	{@const tenant = directory(target)}
-	{#if target.accounts > 0}
+	{#if inUse(target) > 0}
 		<Dialog title={tenant ? m.sources_delete_title() : m.settings_server_delete_title()} onclose={() => (removing = null)} center>
-			<p class="m-0">{tenant ? m.sources_delete_blocked({ count: target.accounts }) : m.servers_delete_blocked({ count: target.accounts })}</p>
+			<p class="m-0">{tenant ? m.sources_delete_blocked({ count: inUse(target) }) : m.servers_delete_blocked({ count: inUse(target) })}</p>
 			{#snippet actions()}
 				<Button variant="ghost" onclick={() => (removing = null)}>{m.common_cancel()}</Button>
 				<Button variant="danger" disabled data-testid="source-delete-blocked">{m.sources_delete()}</Button>

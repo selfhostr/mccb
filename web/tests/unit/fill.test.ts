@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { FillCounters, FillState, Job } from '../../src/lib/api/types.ts';
 import {
+	applyBody,
 	canApplyFill,
+	canApplySelected,
+	canReview,
 	cleanFolder,
 	csvHref,
 	defaultRecoveredName,
@@ -14,9 +17,13 @@ import {
 	formProblem,
 	incompleteFolders,
 	isFill,
+	MISSING_PAGE,
 	missingQuery,
+	nextSort,
 	presentBy,
 	recoveredFolderOf,
+	reviewQuery,
+	selectionBody,
 	validDay
 } from '../../src/lib/logic/fill.ts';
 
@@ -48,10 +55,11 @@ const state = (over: Partial<FillState> = {}): FillState => ({
 const job = (over: Partial<Job> = {}) => ({ mode: 'fill', status: 'done', fill: state(), ...over }) as Job;
 
 describe('fill missing: the form', () => {
-	it('defaults to a dry run over the whole mailbox into the mapped folders', () => {
+	it('defaults to a dry run over the whole mailbox into a separate folder of the day (undone by deleting it)', () => {
 		const form = emptyForm(NOW);
-		expect(form).toEqual({ scope: 'mailbox', into: 'original', recoveredFolder: 'Recovered items 2026-12-11', before: '', after: '' });
-		expect(fillBody([3, 4], form)).toEqual({ account_ids: [3, 4], mode: 'fill', dry_run: true, fill: { scope: 'mailbox', into: 'original' } });
+		expect(form).toEqual({ scope: 'mailbox', into: 'recovered', recoveredFolder: 'Recovered items 2026-12-11', before: '', after: '' });
+		expect(fillBody([3, 4], form)).toEqual({ account_ids: [3, 4], mode: 'fill', dry_run: true, fill: { scope: 'mailbox', into: 'recovered', recovered_folder: 'Recovered items 2026-12-11' } });
+		expect(fillBody([3], { ...form, into: 'original' })).toEqual({ account_ids: [3], mode: 'fill', dry_run: true, fill: { scope: 'mailbox', into: 'original' } });
 	});
 
 	it('sends the dates and the separate folder only when asked', () => {
@@ -137,5 +145,45 @@ describe('fill missing: the result', () => {
 		const t = fillTotals(state({ kinds: { mail: counters({ skipped: 2, present_at_write: 1 }), contacts: counters({ skipped: 1 }) } }));
 		expect(t.skipped).toBe(3);
 		expect(t.present_at_write).toBe(1);
+	});
+});
+
+describe('fill missing: the review of a dry run', () => {
+	it('asks the page with its filters and order, a dry run its missing rows or its weak matches, an apply its statuses', () => {
+		const q = (s: string) => Object.fromEntries(new URLSearchParams(s));
+		expect(q(reviewQuery({ offset: 50, view: 'missing' }))).toEqual({ offset: '50', limit: String(MISSING_PAGE), weak: 'false' });
+		expect(q(reviewQuery({ offset: -3, view: 'weak', kind: 'mail', folder: 'Inbox', q: '  invoice ', sort: 'size', order: 'desc' }))).toEqual({ offset: '0', limit: String(MISSING_PAGE), kind: 'mail', weak: 'true', folder: 'Inbox', q: 'invoice', sort: 'size', order: 'desc' });
+		// The report of an apply: no weak filter, one status.
+		expect(q(reviewQuery({ offset: 0, view: 'report', status: 'not_selected' }))).toEqual({ offset: '0', limit: String(MISSING_PAGE), status: 'not_selected' });
+		expect(q(reviewQuery({ offset: 0, view: 'missing', status: 'written' }))).not.toHaveProperty('status');
+	});
+
+	it('selects all or none of the current filter, never by page', () => {
+		expect(selectionBody(true, { offset: 100, view: 'missing', folder: 'Inbox', q: ' x ' })).toEqual({ selected: true, weak: false, folder: 'Inbox', q: 'x' });
+		expect(selectionBody(false, { offset: 0, view: 'weak', kind: 'contacts' })).toEqual({ selected: false, kind: 'contacts', weak: true });
+	});
+
+	it('turns the order of a column, and starts a new one on its natural order', () => {
+		expect(nextSort({ sort: '', order: 'asc' }, 'subject')).toEqual({ sort: 'subject', order: 'asc' });
+		expect(nextSort({ sort: 'subject', order: 'asc' }, 'subject')).toEqual({ sort: 'subject', order: 'desc' });
+		expect(nextSort({ sort: 'subject', order: 'desc' }, 'date')).toEqual({ sort: 'date', order: 'desc' });
+		expect(nextSort({ sort: 'date', order: 'desc' }, 'date')).toEqual({ sort: 'date', order: 'asc' });
+		expect(nextSort({ sort: '', order: 'asc' }, 'size').order).toBe('desc');
+	});
+
+	it('reviews a finished dry run only, and applies it when something is ticked', () => {
+		expect(canReview(job({ fill: { ...state(), dry_run: false } }))).toBe(false);
+		const dry = job();
+		expect(canReview(dry)).toBe(true);
+		expect(canReview({ ...dry, status: 'running' })).toBe(false);
+		expect(canReview({ ...dry, fill: { ...dry.fill!, dry_run: false } })).toBe(false);
+		expect(canApplySelected(dry, 3)).toBe(true);
+		expect(canApplySelected(dry, 0)).toBe(false);
+		expect(canApplySelected({ ...dry, fill: { ...dry.fill!, incomplete: [{ kind: 'mail', folder: 'Inbox', error: 'x' }] } }, 3)).toBe(false);
+	});
+
+	it('sends where the items go, the folder cleaned', () => {
+		expect(applyBody('recovered', ' Old / mail ')).toEqual({ into: 'recovered', recovered_folder: 'Old mail' });
+		expect(applyBody('original', 'ignored')).toEqual({ into: 'original' });
 	});
 });

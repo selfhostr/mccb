@@ -17,9 +17,11 @@ export interface Server {
 	/** Last connection test, stored by the server; cleared when a connection setting changes. */
 	last_test?: number | null;
 	last_test_result?: TestResult | null;
+	/** Set on the internal server of a tenant used as destination (GET /api/servers?internal=1 only). */
+	connection_id?: number | null;
 }
 
-export type ServerInput = Omit<Server, 'id' | 'last_test' | 'last_test_result'>;
+export type ServerInput = Omit<Server, 'id' | 'last_test' | 'last_test_result' | 'connection_id'>;
 
 export interface ProbeResult {
 	ok: boolean;
@@ -27,12 +29,16 @@ export interface ProbeResult {
 	quota?: unknown;
 	/** Server test with DAV switched off: true when the CalDAV/CardDAV entry point answers anyway. */
 	found?: boolean;
+	/** It works, with a reservation said in `msg` (a tenant read only: fill missing can compare, not write). */
+	warning?: boolean | string | null;
 }
 
 export interface TestResult {
 	imap?: ProbeResult;
 	caldav?: ProbeResult;
 	carddav?: ProbeResult;
+	/** A mailbox written to a tenant: its access to the tenant (write permission included). */
+	target?: ProbeResult;
 }
 
 export type AccountStatus = 'new' | 'ok' | 'auth_failed' | 'error';
@@ -253,8 +259,8 @@ export interface Endpoint {
 	kind: string | null;
 	config: Record<string, unknown>;
 	has_secret: boolean;
-	/** Set when the source is read through a source connection (tenant). */
-	connection?: { id: number; name: string } | null;
+	/** Set when the source is read through, or the target writes to, a connection (tenant). */
+	connection?: { id: number; name: string; kind?: string } | null;
 }
 
 export interface EndpointInput {
@@ -262,8 +268,10 @@ export interface EndpointInput {
 	config?: Record<string, unknown>;
 	/** Omitted keeps the stored secrets, {} clears them, a value replaces that field (empty removes it). */
 	secrets?: Record<string, string>;
-	/** A saved connection (server) that holds the shared settings; config and secrets give the mailbox's part. */
+	/** A saved connection (server, tenant) that holds the shared settings; config and secrets give the mailbox's part. */
 	connection_id?: number;
+	/** A target in a tenant whose root folder changes: true sends everything again under it, false keeps the history. */
+	resend?: boolean;
 }
 
 export type ConnectorErrorKind = 'auth' | 'config' | 'unreachable' | 'transient' | 'rejected' | 'quota' | 'folder_missing';
@@ -276,6 +284,8 @@ export interface ConnectorProbe {
 	/** Source test: the mail it holds, when it could be measured in a few seconds. */
 	size?: { bytes: number; count: number | null; approx: boolean } | null;
 	quota?: unknown;
+	/** It works, with a reservation (a tenant without the write permission): the text says which. */
+	warning?: string | boolean | null;
 }
 
 /** GET/PUT /api/intake/settings. Secrets are write-only: `has_*` says they are set. */
@@ -345,6 +355,8 @@ export interface RunInput {
 	mode?: 'full' | 'delta' | 'mirror' | 'fill';
 	/** Fill missing only (mode "fill"): what is compared and where the missing items go. */
 	fill?: FillOptionsInput;
+	/** Fill missing only: compare with (and add from) this valid file instead of the mailbox's own source. */
+	pst_id?: number;
 	/** Mirror and fill missing. true (the default on the server): nothing is written, the answer is a MirrorPlan. */
 	dry_run?: boolean;
 	/** Mirror only: the most the run may delete on a mailbox, in percent of what the destination holds. */
@@ -793,6 +805,8 @@ export interface CheckResult {
 	ok: boolean;
 	checks: CheckItem[];
 	tenant_name?: string;
+	/** The tenant can be written (a destination): Mail.ReadWrite granted. Null: unknown. */
+	write?: boolean | null;
 }
 
 export interface SourceConnection {
@@ -807,10 +821,17 @@ export interface SourceConnection {
 	last_test: number | null;
 	last_test_result: CheckResult | null;
 	accounts: number;
+	/** Accounts writing to it (a destination). */
+	targets?: number;
+	/** Its kind can be a destination (a tenant). */
+	can_target?: boolean;
 	/** Set when the app was created in the tenant by "Connect with Microsoft". */
-	provisioned?: { app_object_id: string; sp_object_id: string; created_at: number } | null;
+	provisioned?: { app_object_id: string; sp_object_id: string; created_at: number; access?: ProvisionAccess; roles?: string[] } | null;
 	created_at: number;
 }
+
+/** What "Connect with Microsoft" asks: read only (a source) or read and write (a destination too). */
+export type ProvisionAccess = 'read' | 'write';
 
 export interface ProvisionFlow {
 	flow_id: string;
@@ -827,6 +848,7 @@ export type ProvisionStep = 'signin' | 'app' | 'consent' | 'secret' | 'propagati
 /** Why a flow failed (or ended with a warning), stable: the UI translates it, `error` stays the English details. */
 export type ProvisionErrorCode =
 	| 'not_admin'
+	| 'app_changed'
 	| 'consent_refused'
 	| 'expired'
 	| 'step_refused'
@@ -983,6 +1005,9 @@ export interface FillCounters {
 	errors: number;
 	/** Apply: a resource of its name found on the destination when written (DAV), left as it was. */
 	present_at_write?: number;
+	/** Apply from a reviewed dry run: missing items left unticked, and weak matches ticked to be added anyway. */
+	not_selected?: number;
+	forced?: number;
 	by: Partial<Record<FillReason | (string & {}), number>>;
 }
 
@@ -1015,6 +1040,11 @@ export interface FillState {
 	/** Destination folders that could not be listed: the comparison is incomplete (a dry run), an apply refuses. */
 	incomplete?: FillIncomplete[];
 	target_folders?: Partial<Record<FillKind, { folders: number; items: number }>>;
+	/** Compared with another file than the mailbox's own source (POST /runs pst_id). */
+	pst_id?: number | null;
+	pst?: { id: number; filename: string } | null;
+	/** Apply from a reviewed dry run: that job, and how many rows it ticked. */
+	selection?: { id: number; from_job: number; items: number; forced: number } | null;
 	started_at?: number | null;
 	finished_at?: number | null;
 }
@@ -1036,23 +1066,82 @@ export interface FillRun {
 	jobs: Job[];
 }
 
-export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content';
+export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content' | 'not_selected';
 
 export interface FillItem {
+	/** The row, for the selection and the preview. */
+	id: number;
 	kind: FillKind;
 	folder: string;
 	target: string | null;
 	item_key: string;
 	date: number | null;
 	sender: string | null;
+	recipients?: string | null;
 	subject: string | null;
+	size?: number | null;
+	/** null: unknown. */
+	attachments?: number | null;
 	status: FillItemStatus | (string & {});
 	error: string | null;
+	/** A weak match ticked to be added anyway. */
+	forced?: 0 | 1;
+	selected?: 0 | 1;
+}
+
+/** What is ticked on a dry run: the apply writes these rows. */
+export interface FillSelection {
+	selected: number;
+	selected_bytes: number;
+	selected_forced: number;
 }
 
 /** GET /api/jobs/{id}/missing */
-export interface FillItems {
+export interface FillItems extends Partial<FillSelection> {
 	total: number;
 	items: FillItem[];
 	incomplete?: FillIncomplete[];
+}
+
+export type FillSort = 'date' | 'sender' | 'recipients' | 'subject' | 'folder' | 'size' | 'attachments' | 'kind' | 'status';
+
+/** PUT /api/jobs/{id}/missing/selection: the rows `ids`, or every row matching the filters. */
+export interface FillSelectionInput {
+	selected: boolean;
+	ids?: number[];
+	kind?: FillKind;
+	status?: string;
+	weak?: boolean;
+	folder?: string;
+	q?: string;
+}
+
+/** GET /api/jobs/{id}/missing/summary: what an apply would write, and where. */
+export interface FillSummary {
+	items: number;
+	bytes: number;
+	forced: number;
+	kinds: Partial<Record<FillKind, number>>;
+	destination: { account_id: number; mailbox: string; tenant: string | null; server: string | null };
+	options: FillOptions;
+	pst: { id: number; filename: string } | null;
+	note: string | null;
+}
+
+/** GET /api/jobs/{id}/missing/{row}/preview */
+export interface FillPreview {
+	id: number;
+	kind: FillKind;
+	folder: string;
+	size: number | null;
+	headers: { from?: string; to?: string; cc?: string; date?: string; subject?: string };
+	text: string;
+	truncated: boolean;
+	attachments: { name: string; type: string; size: number | null }[];
+}
+
+/** POST /api/jobs/{id}/fill-apply */
+export interface FillApplyInput {
+	into?: FillInto;
+	recovered_folder?: string;
 }

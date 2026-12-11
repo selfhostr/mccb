@@ -67,8 +67,12 @@ def put_server_policy(sid: int, body: dict[str, Any] | None = Body(None)):
     """Replaces the policy of the server (folder_map, exclude_folders, date_from, date_to, max_size_mb, window,
     rate_mb_s). `null` or `{}` clears it. A running job keeps the policy it started with, except the allowed
     hours and the bandwidth limit, which it re-reads."""
-    if db.q1("SELECT id FROM servers WHERE id=?", (sid,)) is None:
+    r = db.q1("SELECT id, connection_id FROM servers WHERE id=?", (sid,))
+    if r is None:
         raise HTTPException(404, "unknown server")
+    if r["connection_id"] is not None:  # not shown anywhere: a policy set here would act unseen
+        raise HTTPException(409, "this is the internal server of a tenant used as destination: set the policy of "
+                                 "each mailbox instead")
     try:
         doc = policy.normalize(body, server=True)
     except ValueError as e:
@@ -166,8 +170,9 @@ def delta_job(jid: int):
         raise HTTPException(409, "a fill missing job has no final resync: run it again to fill what is still missing")
     if db.q1(f"SELECT id FROM jobs WHERE account_id=? AND id<>? AND status IN {ACTIVE}", (r["account_id"], jid)):
         raise HTTPException(409, "another job is active for this mailbox")
+    from . import runs
     db.ex("UPDATE jobs SET status='queued', mode='delta', error=NULL, finished_at=NULL, phase='precheck', "
-          "pause_reason=NULL WHERE id=?", (jid,))
+          "pause_reason=NULL, target_key=? WHERE id=?", (runs.target_key(r["account_id"]), jid))
     crash.reset_crashes(jid)
     repo.log(jid, "Final resync (delta): what arrived since the previous pass")
     return repo.get_job(jid)

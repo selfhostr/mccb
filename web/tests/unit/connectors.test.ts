@@ -11,6 +11,7 @@ import {
 	initialValues,
 	kindLabel,
 	kindsFor,
+	linkedTarget,
 	missingRequired
 } from '../../src/lib/logic/connector.ts';
 import { buildFetchBody, missingFetchFields } from '../../src/lib/logic/fetch.ts';
@@ -71,6 +72,17 @@ describe('connector catalogue', () => {
 		expect(endpointSummary(catalogue, { kind: null, config: {}, has_secret: false }, 'target')).toBeNull();
 		// A kind the catalogue does not know still gets a line.
 		expect(endpointSummary(catalogue, { kind: 'jmap', config: { url: 'https://j.example.com' }, has_secret: false }, 'source')).toEqual({ kind: 'jmap', label: 'jmap', detail: 'https://j.example.com' });
+	});
+
+	it('names a target written to a tenant by the tenant and the mailbox', () => {
+		const target = { kind: 'm365_graph', config: { mailbox: 'ann@example.com', import_mode: 'import_mime' }, has_secret: true, connection: { id: 4, name: 'Contoso', kind: 'm365_graph' } };
+		expect(linkedTarget(target)).toEqual({ id: 4, name: 'Contoso', mailbox: 'ann@example.com' });
+		expect(endpointSummary(catalogue, target, 'target')).toEqual({ kind: 'm365_graph', label: 'Contoso', detail: 'ann@example.com' });
+		// Not linked, or back to the server: nothing to name.
+		expect(linkedTarget({ ...target, connection: null })).toBeNull();
+		expect(linkedTarget({ kind: null, config: {}, has_secret: false, connection: { id: 4, name: 'Contoso' } })).toBeNull();
+		expect(linkedTarget(undefined)).toBeNull();
+		expect(linkedTarget({ ...target, config: {} })?.mailbox).toBe('');
 	});
 });
 
