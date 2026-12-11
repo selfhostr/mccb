@@ -1,5 +1,5 @@
 import { del, errorText, get, post, put } from '../api/client.ts';
-import type { CheckResult, ProvisionFlow, ProvisionState, LinkInput, LinkResponse, MatchResponse, SourceConnection, SourceConnectionInput, TenantMailboxes } from '../api/types.ts';
+import type { CheckResult, ProvisionAccess, ProvisionFlow, ProvisionState, LinkInput, LinkResponse, MatchResponse, SourceConnection, SourceConnectionInput, TenantMailboxes } from '../api/types.ts';
 
 /** Source connections (Microsoft 365 tenants), as GET /api/source-connections serves them. */
 class Sources {
@@ -55,8 +55,18 @@ class Sources {
 		await this.reload();
 	}
 
-	provision(input: { cloud?: string; name?: string } = {}): Promise<ProvisionFlow> {
+	provision(input: { cloud?: string; name?: string; access?: ProvisionAccess } = {}): Promise<ProvisionFlow> {
 		return post<ProvisionFlow>('/source-connections/provision', input);
+	}
+
+	/** Adds the write permissions (a destination) to the app "Connect with Microsoft" created: same flow, same app. */
+	grantWrite(id: number): Promise<ProvisionFlow> {
+		return post<ProvisionFlow>(`/source-connections/${id}/grant-write`);
+	}
+
+	/** Connections that can be a destination (tenants). */
+	get targets(): SourceConnection[] {
+		return this.list.filter((c) => c.can_target);
 	}
 
 	deprovision(id: number): Promise<ProvisionFlow> {

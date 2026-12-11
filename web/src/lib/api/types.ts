@@ -17,9 +17,11 @@ export interface Server {
 	/** Last connection test, stored by the server; cleared when a connection setting changes. */
 	last_test?: number | null;
 	last_test_result?: TestResult | null;
+	/** Set on the internal server of a tenant used as destination (GET /api/servers?internal=1 only). */
+	connection_id?: number | null;
 }
 
-export type ServerInput = Omit<Server, 'id' | 'last_test' | 'last_test_result'>;
+export type ServerInput = Omit<Server, 'id' | 'last_test' | 'last_test_result' | 'connection_id'>;
 
 export interface ProbeResult {
 	ok: boolean;
@@ -33,6 +35,8 @@ export interface TestResult {
 	imap?: ProbeResult;
 	caldav?: ProbeResult;
 	carddav?: ProbeResult;
+	/** A mailbox written to a tenant: its access to the tenant (write permission included). */
+	target?: ProbeResult;
 }
 
 export type AccountStatus = 'new' | 'ok' | 'auth_failed' | 'error';
@@ -253,8 +257,8 @@ export interface Endpoint {
 	kind: string | null;
 	config: Record<string, unknown>;
 	has_secret: boolean;
-	/** Set when the source is read through a source connection (tenant). */
-	connection?: { id: number; name: string } | null;
+	/** Set when the source is read through, or the target writes to, a connection (tenant). */
+	connection?: { id: number; name: string; kind?: string } | null;
 }
 
 export interface EndpointInput {
@@ -262,7 +266,7 @@ export interface EndpointInput {
 	config?: Record<string, unknown>;
 	/** Omitted keeps the stored secrets, {} clears them, a value replaces that field (empty removes it). */
 	secrets?: Record<string, string>;
-	/** A saved connection (server) that holds the shared settings; config and secrets give the mailbox's part. */
+	/** A saved connection (server, tenant) that holds the shared settings; config and secrets give the mailbox's part. */
 	connection_id?: number;
 }
 
@@ -793,6 +797,8 @@ export interface CheckResult {
 	ok: boolean;
 	checks: CheckItem[];
 	tenant_name?: string;
+	/** The tenant can be written (a destination): Mail.ReadWrite granted. Null: unknown. */
+	write?: boolean | null;
 }
 
 export interface SourceConnection {
@@ -807,10 +813,17 @@ export interface SourceConnection {
 	last_test: number | null;
 	last_test_result: CheckResult | null;
 	accounts: number;
+	/** Accounts writing to it (a destination). */
+	targets?: number;
+	/** Its kind can be a destination (a tenant). */
+	can_target?: boolean;
 	/** Set when the app was created in the tenant by "Connect with Microsoft". */
-	provisioned?: { app_object_id: string; sp_object_id: string; created_at: number } | null;
+	provisioned?: { app_object_id: string; sp_object_id: string; created_at: number; access?: ProvisionAccess; roles?: string[] } | null;
 	created_at: number;
 }
+
+/** What "Connect with Microsoft" asks: read only (a source) or read and write (a destination too). */
+export type ProvisionAccess = 'read' | 'write';
 
 export interface ProvisionFlow {
 	flow_id: string;

@@ -25,7 +25,7 @@
 	import type { Account, EndpointInput, Server } from '../../lib/api/types.ts';
 	import { fmtBytes } from '../../lib/format.ts';
 	import { currentResult, importPlan, isActive, testPassed } from '../../lib/logic/accounts.ts';
-	import { endpointSummary, hasCustomSource, PST_KIND } from '../../lib/logic/connector.ts';
+	import { endpointSummary, hasCustomSource, linkedTarget, PST_KIND } from '../../lib/logic/connector.ts';
 	import { sourceGaps } from '../../lib/logic/sourceDav.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
@@ -71,6 +71,8 @@
 	const sourceLabel = $derived(customSource ? customSource.label : '');
 	const sourceDetail = $derived(customSource ? prefs.text(customSource.detail) : '');
 	const targetLabel = $derived(endpointSummary(connectors.list, account.target, 'target')?.label ?? '');
+	// A tenant as destination: "Destination: tenant X, mailbox Y".
+	const tenantTarget = $derived(linkedTarget(account.target));
 	const canRoute = $derived(connectors.list.some((c) => c.source && c.kind !== 'pst') || connectors.list.some((c) => c.target));
 	const options = $derived([...data.psts.values()].filter((p) => p.status === 'valid' || p.id === pstId).sort((a, b) => a.filename.localeCompare(b.filename)));
 
@@ -252,9 +254,9 @@
 			{@render mark(loginOk, loginRefused)}{m.migrations_step_to()}
 		</h3>
 		<p class="m-0 min-w-0 truncate" title={account.email}>
-			{targetLabel ? m.migrations_step_to_own({ email, target: targetLabel }) : m.migrations_step_to_line({ email, server: serverName })}
+			{tenantTarget ? m.migrations_step_to_tenant({ name: prefs.text(tenantTarget.name), mailbox: prefs.email(tenantTarget.mailbox || account.email) }) : targetLabel ? m.migrations_step_to_own({ email, target: targetLabel }) : m.migrations_step_to_line({ email, server: serverName })}
 		</p>
-		{#if targetLabel}<p class="m-0 truncate text-xs text-ink-2" data-testid="target-summary">{m.migrations_row_target({ label: targetLabel })}</p>{/if}
+		{#if targetLabel && !tenantTarget}<p class="m-0 truncate text-xs text-ink-2" data-testid="target-summary">{m.migrations_row_target({ label: targetLabel })}</p>{/if}
 		{#if login}<p class="m-0 truncate text-xs text-ink-2" title={login}>{m.migrations_row_login({ login })}</p>{/if}
 		<div class="flex flex-wrap items-center gap-2">
 			<ConnectionCell {email} {phase} {result} status={account.status} source={sourceProbe} onclick={() => ondetails(id)} />

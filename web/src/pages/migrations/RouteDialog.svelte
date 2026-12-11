@@ -8,7 +8,8 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { errorText, put } from '../../lib/api/client.ts';
 	import type { Account, EndpointInput } from '../../lib/api/types.ts';
-	import { kindLabel } from '../../lib/logic/connector.ts';
+	import { kindLabel, linkedTarget } from '../../lib/logic/connector.ts';
+	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { connectors } from '../../lib/stores/connectors.svelte.ts';
 	import { data } from '../../lib/stores/data.svelte.ts';
 	import Button from '../../lib/ui/Button.svelte';
@@ -28,7 +29,11 @@
 	let targetTouched = $state(false);
 	let targetOpen = $state(untrack(() => !!account.target?.kind));
 
-	const targetName = $derived(account.target?.kind ? kindLabel(connectors.list, account.target.kind) : m.migrations_route_target_server());
+	const linked = $derived(linkedTarget(account.target));
+	// "Destination: tenant X, mailbox Y" for a mailbox written to a tenant.
+	const targetName = $derived(
+		linked ? m.targets_linked({ name: prefs.text(linked.name), mailbox: prefs.email(linked.mailbox || account.email) }) : account.target?.kind ? kindLabel(connectors.list, account.target.kind) : m.migrations_route_target_server()
+	);
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();

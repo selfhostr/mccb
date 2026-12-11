@@ -399,7 +399,7 @@ function accountView(a) {
 	const job = [...state.jobs.values()].filter((j) => j.account_id === a.id).sort((x, y) => y.id - x.id)[0] ?? null;
 	const { srcSecrets, tgtSecrets, size: _size, sizing: _sizing, ...rest } = a;
 	const source = a.source ?? { kind: 'pst', config: { pst_id: a.pst_id }, has_secret: false };
-	return { ...rest, source: a.source ? { ...a.source, has_secret: !!Object.keys(srcSecrets ?? {}).length || !!a.source.connection } : { ...source, config: { pst_id: a.pst_id } }, target: { ...a.target, has_secret: !!Object.keys(tgtSecrets ?? {}).length }, ...sourceReach(a), source_size: sizeView(a, job), job };
+	return { ...rest, source: a.source ? { ...a.source, has_secret: !!Object.keys(srcSecrets ?? {}).length || !!a.source.connection } : { ...source, config: { pst_id: a.pst_id } }, target: { ...a.target, has_secret: !!Object.keys(tgtSecrets ?? {}).length || !!a.target?.connection }, ...sourceReach(a), source_size: sizeView(a, job), job };
 }
 
 /** Same rules as wiring.source_carries and wiring.source_server: an IMAP source reads the CalDAV/CardDAV of the saved server of its host and port. */
@@ -965,6 +965,17 @@ export async function handle(req) {
 				return send(200, [...state.accounts.values()].filter((a) => !server || a.server_id === Number(server)).sort((a, b) => a.email.localeCompare(b.email)).map(accountView));
 			}
 			const body = json();
+			if (body.target_connection_id != null) {
+				// A mailbox of a tenant: in the tenant's own server (not listed), no password, its target linked to the tenant.
+				const conn = state.sourceConnections.get(Number(body.target_connection_id));
+				if (!conn) return fail(404, 'unknown source connection');
+				if ([...state.accounts.values()].some((a) => a.target?.connection?.id === conn.id && a.email === body.email)) return fail(409, 'this mailbox already exists in this tenant');
+				const id = state.next.account++;
+				const account = makeAccount(id, body.email, 1000 + conn.id, { has_password: false, pst_id: body.pst_id ?? null, target: linkedTarget(conn, body.target_config, body.email), tgtSecrets: {} });
+				state.accounts.set(id, account);
+				publish('account', accountView(account));
+				return send(201, accountView(account));
+			}
 			if ([...state.accounts.values()].some((a) => a.server_id === body.server_id && a.email === body.email)) return fail(409, 'this mailbox already exists on this server');
 			const id = state.next.account++;
 			const account = makeAccount(id, body.email, body.server_id, { login: body.login || body.email, has_password: !!body.password });
@@ -977,6 +988,12 @@ export async function handle(req) {
 		if (parts[2] === 'test') {
 			state.testCalls[account.id] = (state.testCalls[account.id] ?? 0) + 1;
 			await new Promise((r) => setTimeout(r, state.testDelay));
+			if (account.target?.connection) {
+				const result = { target: { ok: true, msg: 'connection successful', quota: null } };
+				Object.assign(account, { status: 'ok', last_test: Date.now() / 1000, last_test_result: result });
+				publish('account', accountView(account));
+				return send(200, result);
+			}
 			const ok = !account.email.startsWith('bob');
 			const result = { imap: { ok: true, msg: 'IMAP connection successful', quota: null }, caldav: { ok, msg: ok ? 'CalDAV reachable' : 'HTTP 401 from dav.example.com' }, carddav: { ok: true, msg: 'CardDAV reachable' } };
 			account.status = ok ? 'ok' : 'error';
@@ -1009,6 +1026,14 @@ export async function handle(req) {
 				account.target = { kind: null, config: {}, has_secret: false };
 				account[key] = {};
 			} else {
+				if (role === 'target' && body.connection_id != null) {
+					const conn = state.sourceConnections.get(Number(body.connection_id));
+					if (!conn) return fail(404, 'unknown source connection');
+					account.target = linkedTarget(conn, body.config, account.email);
+					account.tgtSecrets = {};
+					publish('account', accountView(account));
+					return send(200, accountView(account));
+				}
 				if (role === 'source' && body.connection_id != null) {
 					const conn = state.sourceConnections.get(Number(body.connection_id));
 					if (!conn) return fail(404, 'unknown source connection');
@@ -1662,12 +1687,20 @@ function tenantCheck(config, secrets) {
 	roles('Tasks', 'tasks', 'optional', secret.startsWith('full'), 'Tasks.Read.All');
 	checks.push({ key: 'probe_directory', ok: true, level: 'required', msg: 'The directory can be read.' });
 	checks.push({ key: 'probe_mailbox', ok: true, level: 'required', msg: 'Exchange accepts the application on a mailbox.' });
-	return { ok: true, checks, tenant_name: 'Contoso' };
+	return { ok: true, checks, tenant_name: 'Contoso', write: false };
 }
 
 function tenantView(c) {
 	const accounts = [...state.accounts.values()].filter((a) => a.source?.connection?.id === c.id).length;
-	return { id: c.id, name: c.name, kind: c.kind, config: c.config, has_secret: Object.keys(c.secrets).length > 0, notes: c.notes, last_test: c.last_test, last_test_result: c.last_test_result, accounts, provisioned: c.provisioned ?? null, created_at: c.created_at };
+	const targets = [...state.accounts.values()].filter((a) => a.target?.connection?.id === c.id).length;
+	return { id: c.id, name: c.name, kind: c.kind, config: c.config, has_secret: Object.keys(c.secrets).length > 0, notes: c.notes, last_test: c.last_test, last_test_result: c.last_test_result, accounts, targets, can_target: c.kind === 'm365_graph', provisioned: c.provisioned ?? null, created_at: c.created_at };
+}
+
+/** Same rules as target_links.linked_config: the mailbox fields of a target written to a tenant. */
+function linkedTarget(conn, config, email) {
+	const out = { mailbox: String(config?.mailbox ?? '').trim() || email, import_mode: config?.import_mode || 'import_mime', send_invitations: !!config?.send_invitations };
+	for (const k of ['root_folder', 'time_zone']) if (config?.[k]) out[k] = String(config[k]);
+	return { kind: conn.kind, config: out, has_secret: true, connection: { id: conn.id, name: conn.name, kind: conn.kind } };
 }
 
 function tenantConfig(body) {
@@ -1778,6 +1811,17 @@ function flowView(flow) {
 	flow.polls++;
 	if (flow.fail === 'expired' && flow.polls > 1) return { status: 'expired', step: null, error: 'The code expired before the sign-in: start again.', error_code: 'expired', connection: null };
 	if (flow.fail === 'admin' && flow.polls > 2) return { status: 'error', step: 'app', error: 'Creating the application was refused: the account must be Global Administrator or Application Administrator of the client tenant (Graph 403 Authorization_RequestDenied: Insufficient privileges to complete the operation.).', error_code: 'not_admin', connection: null };
+	if (flow.grant) {
+		if (flow.polls <= 1) return { status: 'waiting', step: 'signin', error: null, error_code: null, connection: null };
+		if (flow.polls === 2) return { status: 'working', step: 'consent', error: null, error_code: null, connection: null };
+		const conn = state.sourceConnections.get(flow.connectionId);
+		if (conn) {
+			conn.writable = true;
+			conn.provisioned = { ...conn.provisioned, access: 'write' };
+			conn.last_test_result = { ...(conn.last_test_result ?? { ok: true, checks: [] }), write: true };
+		}
+		return { status: 'done', step: 'propagation', error: null, error_code: null, connection: conn ? tenantView(conn) : null };
+	}
 	if (flow.remove) {
 		if (flow.polls <= 1) return { status: 'waiting', step: 'signin', error: null, error_code: null, connection: null };
 		if (flow.polls === 2) return { status: 'working', step: 'remove', error: null, error_code: null, connection: null };
@@ -1790,6 +1834,11 @@ function flowView(flow) {
 	if (flow.polls <= PROVISION_STEPS.length) return { status: 'working', step, error: null, error_code: null, connection: null };
 	if (!flow.connectionId) {
 		const conn = { id: state.tenantNext++, name: flow.name || 'Fabrikam', kind: 'm365_graph', config: { tenant_id: '3c9e7a10-5b42-4d18-8f6a-1e2d4c7b9a05', client_id: 'a7d5e2b4-9c18-4f03-b6a1-8e0d3f5c2b79', cloud: flow.cloud || 'global' }, secrets: { client_secret: 'full-provisioned' }, notes: null, last_test: Date.now() / 1000, last_test_result: tenantCheck({}, { client_secret: 'full-provisioned' }), provisioned: { app_object_id: 'f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b', sp_object_id: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', created_at: Date.now() / 1000 }, created_at: Date.now() / 1000 };
+		if (flow.access === 'write') {
+			conn.writable = true;
+			conn.provisioned.access = 'write';
+			conn.last_test_result.write = true;
+		}
 		state.sourceConnections.set(conn.id, conn);
 		flow.connectionId = conn.id;
 	}
@@ -1830,7 +1879,7 @@ function handleTenants(parts, m, json, query) {
 		if (!state.provisionOn) return fail(409, 'Connect with Microsoft is not configured');
 		if (parts.length === 1 && m === 'POST') {
 			const body = json();
-			return startFlow({ cloud: body.cloud ?? null, name: String(body.name ?? '').trim() || null });
+			return startFlow({ cloud: body.cloud ?? null, name: String(body.name ?? '').trim() || null, access: body.access ?? 'read' });
 		}
 		const flow = state.flows.get(parts[1]);
 		if (!flow) return fail(404, 'unknown flow');
@@ -1874,6 +1923,10 @@ function handleTenants(parts, m, json, query) {
 	}
 	const conn = C.get(Number(parts[0]));
 	if (!conn) return fail(404, 'unknown source connection');
+	if (parts[1] === 'grant-write' && m === 'POST') {
+		if (!state.provisionOn || !conn.provisioned) return fail(409, 'this connection was not created by Connect with Microsoft: add the write permissions to its application by hand (see docs/exchange.md)');
+		return startFlow({ grant: true, connectionId: conn.id });
+	}
 	if (parts[1] === 'deprovision' && m === 'POST') {
 		if (!state.provisionOn || !conn.provisioned) return fail(409, 'this connection was not created by Connect with Microsoft');
 		return startFlow({ remove: true, connectionId: conn.id });
@@ -1881,6 +1934,7 @@ function handleTenants(parts, m, json, query) {
 	if (parts[1] === 'test' && m === 'POST') {
 		conn.healed = true;
 		const result = tenantCheck(conn.config, conn.secrets);
+		if (result.ok) result.write = !!conn.writable;
 		state.sourceTests.push({ id: conn.id, kind: conn.kind, config: conn.config, has_secret: true });
 		conn.last_test = Date.now() / 1000;
 		conn.last_test_result = result;

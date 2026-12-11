@@ -261,7 +261,7 @@ test.describe('migrations', () => {
 		const dialog = page.getByRole('dialog');
 		// Servers only: a file is migrated from the Files tab.
 		await expect(dialog.getByRole('radiogroup', { name: 'From' })).toBeVisible();
-		await expect(dialog.getByRole('radiogroup', { name: 'Destination server' })).toBeVisible();
+		await expect(dialog.getByRole('radiogroup', { name: 'To', exact: true })).toBeVisible();
 		await expect(dialog.getByTestId('new-source')).toHaveCount(0);
 		await dialog.getByRole('textbox', { name: 'Source login' }).fill('new.one@legacy.example');
 		await dialog.getByLabel('Source password').fill('old-pw');
