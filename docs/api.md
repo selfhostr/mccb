@@ -168,10 +168,11 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   option `options.mirror` (GET/PUT `/api/accounts/{id}`) enables it. See [Mirror](planning.md#mirror).
 - Fill missing: `POST /api/runs {account_ids, mode:'fill', dry_run?:true, fill?:{scope:'mailbox'|'folder', into:'original'|'recovered',
   recovered_folder?, before?:'YYYY-MM-DD', after?:'YYYY-MM-DD', tolerance?:5}}` → `{accounts:[{account_id,email,ready,blocked,notes,job_id?}],jobs}`
-  (one job of mode `fill` per mailbox, a dry run included). The job view has `fill:{options,dry_run,kinds,folders,notes,target_folders}`.
-  `GET /api/jobs/{id}/missing?kind=&status=&offset=&limit=` → `{total,items:[{kind,folder,target,item_key,date,sender,subject,status,error}]}`,
-  `GET /api/jobs/{id}/missing.csv`, `POST /api/jobs/{id}/fill-apply` → the apply job (**409** another job active, or not a finished fill job).
-  `retry` and `retry-errors` of a fill job keep the mode `fill`; `POST /api/jobs/{id}/delta` refuses it (**409**). See [Fill missing](fill-missing.md).
+  (one job of mode `fill` per mailbox, a dry run included). The job view has `fill:{options,dry_run,kinds,folders,notes,incomplete,target_folders}`.
+  `GET /api/jobs/{id}/missing?kind=&status=&weak=&offset=&limit=` → `{total,items:[{kind,folder,target,item_key,date,sender,subject,status,error}],incomplete}`
+  (`weak=true`: only the items found present by a weaker rule, `present_by_headers`/`present_by_content`; `false`: all but those),
+  `GET /api/jobs/{id}/missing.csv`, `POST /api/jobs/{id}/fill-apply` → the apply job, logged as `AUDIT` (**409** another job active, or not a finished fill job).
+  `retry` and `retry-errors` of a fill job, and `retry-failed` of its batch, keep the mode `fill`; `POST /api/jobs/{id}/delta` refuses it (**409**). See [Fill missing](fill-missing.md).
   `GET/PUT /api/servers/{id}/policy` and `GET/PUT /api/accounts/{id}/policy`: `{policy}` (account: also `effective`); body
   `{folder_map:[{source,target}],exclude_folders:[...],date_from,date_to,max_size_mb}` plus, for a server, `window:{days?,start,end,tz}` and `rate_mb_s`;
   `null` or `{}` clears; **422** with the reason when invalid.

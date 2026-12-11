@@ -57,7 +57,8 @@
   - A file source is one upload: a Maildir or a folder of messages must be zipped. A `.msg` is converted on a best-effort basis (no RTF-only bodies, embedded messages or OLE objects). Entries of a zip over 512 MB, with a compression ratio above 250, encrypted, or nested zips are skipped. The upload page of the UI may still filter on `.pst` and `.ost`.
 - **Fill missing** (see [Fill missing](fill-missing.md)):
   - Exchange (EWS) and Microsoft 365 (Graph) targets were tested against simulated servers only. Run the comparison first, read the list of missing items, and write into a separate folder (`Recovered items YYYY-MM-DD`) before writing into the user's folders.
-  - Items are matched by header-level fields, never by content or size. Two different messages with the same date (within the tolerance), subject and sender count as one; a message the target changed (another subject, no `Message-ID` in common) counts as missing.
+  - Items are matched by header-level fields, never by body or size. Two different messages without a `Message-ID`, with the same date (within the tolerance), subject and sender, count as one; a message the target changed (another subject, another `Message-ID`) counts as missing and gets a second copy. Matches without an id both sides share are listed in the job for a check.
+  - A target folder that cannot be listed in full stops an apply; a dry run says its comparison is incomplete. On CalDAV and CardDAV nothing is ever written over an existing resource (`If-None-Match: *` only).
   - A mail deleted at the target after the migration is missing and is added back: use the date range and read the list.
   - The whole target is listed at every run, before the comparison starts. Tasks are not compared.
 - **No Swagger UI**: `/docs`, `/redoc` and `/openapi.json` are disabled (the API reference
