@@ -19,7 +19,13 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
   `POST /api/accounts/import-csv` (multipart file + server_id; columns `email;password[;login]`, `,` or `;`, optional header)
   → `{created,updated,errors:[{line,msg}]}` ; `GET /api/accounts/csv-template`.
   Account = `{id,server_id,email,login,has_password,status:'new'|'ok'|'auth_failed'|'error',last_test,`
-  `pst_id|null,source:{kind,config,has_secret},target:{kind|null,config,has_secret},options:{mail:bool,calendar:bool,contacts:bool},job:{...}|null}`
+  `pst_id|null,source:{kind,config,has_secret},target:{kind|null,config,has_secret},options:{mail:bool,calendar:bool,contacts:bool},`
+  `source_size:{bytes|null,count|null,at|null,approx,basis:'quota'|'file'|null,computing,measurable,imported},job:{...}|null}`.
+  `source_size` is the mail at the current source (null: unknown, never 0): measured in the background when the source is
+  set (IMAP: `STATUS SIZE`, else the sum of `RFC822.SIZE`; read only), refreshed by each job's listing when the source gives
+  item sizes, an estimate (`approx`) from the quota or the uploaded file otherwise. `imported` = bytes of mail written to the
+  target for this source; a job carries the live value in `bytes_ok`. `POST /api/accounts/{id}/size` measures again
+  (422 when the source can only be measured by a job).
 - Repair (see [Repair a damaged mailbox](repair.md)), a list separate from the accounts:
   `GET/POST /api/repair/boxes {server_id,email,password,login?}`, `PUT/DELETE /api/repair/boxes/{id}` (409 while a repair or duplicates run is active),
   `POST /api/repair/boxes/{id}/test` → `{imap:{ok,msg,quota,uidplus}}`, `POST /api/repair/boxes/import-csv` (multipart file + server_id)
@@ -156,7 +162,17 @@ JSON over HTTP, `/api` prefix, session cookie or `Authorization: Bearer <API tok
 - Planning (see [Plan, filter and control a migration](planning.md)):
   `POST /api/runs/plan {account_ids}` → **202** `{id,status:'queued'|'running'|'done'|'failed',account_ids,error,result}`; `GET /api/plans/{id}` (full result:
   `{accounts:[{account_id,email,status:'ok'|'warning'|'error',source,targets,kinds,folders,quota,target_limit,warnings,notes}],totals,done,total}`), `GET /api/plans`.
-  Nothing is written to a target. `POST /api/runs` also takes `name` (creates a batch), `mode:'full'|'delta'` and `priority`.
+  Nothing is written to a target. `POST /api/runs` also takes `name` (creates a batch), `mode:'full'|'delta'|'mirror'|'fill'` and `priority`.
+  `mode:'mirror'` also takes `dry_run` (default true: `{accounts:[{account_id,email,ready,to_add,to_update,to_delete,blocked,sample}]}`,
+  nothing written), `max_delete_percent` (20) and `allow_large_delete` (false); with `dry_run:false` → `{accounts,jobs}`. The account
+  option `options.mirror` (GET/PUT `/api/accounts/{id}`) enables it. See [Mirror](planning.md#mirror).
+- Fill missing: `POST /api/runs {account_ids, mode:'fill', dry_run?:true, fill?:{scope:'mailbox'|'folder', into:'original'|'recovered',
+  recovered_folder?, before?:'YYYY-MM-DD', after?:'YYYY-MM-DD', tolerance?:5}}` → `{accounts:[{account_id,email,ready,blocked,notes,job_id?}],jobs}`
+  (one job of mode `fill` per mailbox, a dry run included). The job view has `fill:{options,dry_run,kinds,folders,notes,incomplete,target_folders}`.
+  `GET /api/jobs/{id}/missing?kind=&status=&weak=&offset=&limit=` → `{total,items:[{kind,folder,target,item_key,date,sender,subject,status,error}],incomplete}`
+  (`weak=true`: only the items found present by a weaker rule, `present_by_headers`/`present_by_content`; `false`: all but those),
+  `GET /api/jobs/{id}/missing.csv`, `POST /api/jobs/{id}/fill-apply` → the apply job, logged as `AUDIT` (**409** another job active, or not a finished fill job).
+  `retry` and `retry-errors` of a fill job, and `retry-failed` of its batch, keep the mode `fill`; `POST /api/jobs/{id}/delta` refuses it (**409**). See [Fill missing](fill-missing.md).
   `GET/PUT /api/servers/{id}/policy` and `GET/PUT /api/accounts/{id}/policy`: `{policy}` (account: also `effective`); body
   `{folder_map:[{source,target}],exclude_folders:[...],date_from,date_to,max_size_mb}` plus, for a server, `window:{days?,start,end,tz}` and `rate_mb_s`;
   `null` or `{}` clears; **422** with the reason when invalid.

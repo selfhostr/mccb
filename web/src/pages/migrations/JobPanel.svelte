@@ -1,6 +1,8 @@
 <script lang="ts">
 	import Ban from '@lucide/svelte/icons/ban';
+	import GitCompareArrows from '@lucide/svelte/icons/git-compare-arrows';
 	import KeyRound from '@lucide/svelte/icons/key-round';
+	import ListPlus from '@lucide/svelte/icons/list-plus';
 	import Pause from '@lucide/svelte/icons/pause';
 	import Play from '@lucide/svelte/icons/play';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -12,6 +14,8 @@
 	import type { Job, JobPhase } from '../../lib/api/types.ts';
 	import { fmtBytes, fmtDuration, fmtNum, pct } from '../../lib/format.ts';
 	import { isActive } from '../../lib/logic/accounts.ts';
+	import { fillPhases, isFill } from '../../lib/logic/fill.ts';
+	import { canMirrorResync } from '../../lib/logic/mirror.ts';
 	import { prefs } from '../../lib/prefs.svelte.ts';
 	import { router } from '../../lib/router.svelte.ts';
 	import { jobLookOf } from '../../lib/status.ts';
@@ -28,11 +32,13 @@
 	import Tabs from '../../lib/ui/Tabs.svelte';
 	import { toast } from '../../lib/ui/toast.svelte.ts';
 	import AccountDialog from './AccountDialog.svelte';
+	import FillResult from './FillResult.svelte';
 	import JobErrors from './JobErrors.svelte';
 	import JobLog from './JobLog.svelte';
 	import JobReport from './JobReport.svelte';
+	import SizeFacts from './SizeFacts.svelte';
 
-	let { id, onclose, settings }: { id: number; onclose: () => void; settings: Snippet<[number]> } = $props();
+	let { id, onclose, settings, onmirror, onfill }: { id: number; onclose: () => void; settings: Snippet<[number, boolean?]>; onmirror: (accountId: number) => void; onfill: (accountId: number) => void } = $props();
 
 	let fetched = $state.raw<Job | null>(null);
 	let loadError = $state<string | null>(null);
@@ -60,9 +66,12 @@
 		return value === 'errors' || value === 'report' ? value : 'log';
 	});
 
-	const ORDER: JobPhase[] = ['precheck', 'mail', 'calendar', 'contacts', 'verify'];
+	const fill = $derived(isFill(job));
+	const ORDER = $derived<readonly JobPhase[]>(job && fill ? fillPhases(job) : ['precheck', 'mail', 'calendar', 'contacts', 'verify']);
 	const PHASE_LABEL = $derived<Record<JobPhase, string>>({
 		precheck: m.jobs_phase_precheck(),
+		index: m.jobs_phase_index(),
+		compare: m.jobs_phase_compare(),
 		mail: m.migrations_row_content_mail(),
 		calendar: m.migrations_row_content_calendar(),
 		contacts: m.migrations_row_content_contacts(),
@@ -121,6 +130,7 @@
 		{#if job && look}
 			<p class="m-0 mt-1 flex flex-wrap items-center gap-2 text-ink-2">
 				<Plate tone={look.tone} icon={look.icon} label={look.label} busy={look.busy} />
+				{#if fill}<span data-testid="job-fill-mode"><Plate tone="info" icon={ListPlus} label={job.fill?.dry_run === false ? m.jobs_fill_mode_apply() : m.jobs_fill_mode_dry()} /></span>{/if}
 				{#if job.phase && isActive(job)}<span>{PHASE_LABEL[job.phase] ?? job.phase}</span>{/if}
 			</p>
 		{/if}
@@ -146,13 +156,19 @@
 					<Button variant="danger" icon={Ban} onclick={() => (confirmStop = true)}>{m.jobs_action_stop()}</Button>
 				{/if}
 				<!-- A finished copy is brought up to date, not run again: the resync comes first there. -->
-				{#if job.status === 'done' || job.status === 'done_with_errors'}
+				{#if (job.status === 'done' || job.status === 'done_with_errors') && !fill}
 					<Button variant={job.status === 'done' ? 'primary' : 'secondary'} icon={RefreshCw} loading={busy === 'delta'} onclick={() => act('delta', m.jobs_action_delta_done())} data-testid="job-delta">{m.jobs_action_delta()}</Button>
+				{/if}
+				{#if account && !isActive(job)}
+					<Button icon={ListPlus} onclick={() => onfill(account.id)} data-testid="job-fill">{m.migrations_fill_action()}</Button>
+				{/if}
+				{#if account && !isActive(job) && canMirrorResync(job)}
+					<Button icon={GitCompareArrows} onclick={() => onmirror(account.id)} data-testid="job-mirror">{m.migrations_mirror_resync()}</Button>
 				{/if}
 				{#if !isActive(job)}
 					<Button variant={job.status === 'done' ? 'secondary' : 'primary'} icon={RotateCw} loading={busy === 'retry'} onclick={() => act('retry', m.jobs_action_retry_done())}>{m.jobs_action_retry()}</Button>
 				{/if}
-				{#if job.status === 'done_with_errors' || job.status === 'stopped' || job.status === 'failed'}
+				{#if (job.status === 'done_with_errors' || job.status === 'stopped' || job.status === 'failed') && !fill}
 					<Button icon={RotateCw} loading={busy === 'retry-errors'} onclick={() => act('retry-errors', m.jobs_action_retry_errors_done())}>{m.jobs_action_retry_errors()}</Button>
 				{/if}
 			</div>
@@ -179,6 +195,8 @@
 			</ol>
 			{/if}
 
+			{#if fill}<FillResult {job} />{/if}
+
 			<div class="flex flex-col gap-2">
 				{#each streams as stream (stream.key)}
 					<div>
@@ -198,6 +216,7 @@
 				<div><dt class="text-ink-3">{m.jobs_stat_left()}</dt><dd class="m-0 font-mono">{job.status === 'running' ? fmtDuration(job.eta) : '-'}</dd></div>
 				<div><dt class="text-ink-3">{m.jobs_stat_started()}</dt><dd class="m-0"><RelTime value={job.started_at} /></dd></div>
 				<div><dt class="text-ink-3">{m.jobs_stat_finished()}</dt><dd class="m-0"><RelTime value={job.finished_at} /></dd></div>
+				<SizeFacts id={job.account_id} />
 				{#if job.tuning}
 					<div class="col-span-2"><dt class="text-ink-3">{m.jobs_stat_tuning()}</dt><dd class="m-0">{m.jobs_stat_tuning_value({ builders: job.tuning.builders, connections: job.tuning.connections })}</dd></div>
 				{/if}
@@ -208,7 +227,7 @@
 
 			{#if account}
 				<Disclosure title={m.migrations_row_settings()} bind:open={settingsOpen} data-testid="account-settings">
-					{@render settings(account.id)}
+					{@render settings(account.id, true)}
 				</Disclosure>
 			{/if}
 
