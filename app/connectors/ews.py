@@ -35,6 +35,20 @@ TAG_FLAG, TAG_VERB, TAG_MSGFLAGS, TAG_DELIVERY, TAG_SUBMIT, TAG_HIDDEN = (
 MSGFLAG_READ, MSGFLAG_UNSENT = 1, 8
 KIND_OF_CLASS = {"ipf.note": MAIL, "ipf": MAIL, "ipf.appointment": CALENDAR, "ipf.contact": CONTACTS,
                  "ipf.task": TASKS}
+FOLDER_TAG_KIND = {"CalendarFolder": CALENDAR, "ContactsFolder": CONTACTS, "TasksFolder": TASKS}
+
+
+def index_kind(folder_class: str | None, tag: str = "Folder") -> str | None:
+    """The kind of items a folder holds, for fill missing: every mail folder counts (IPF.Note and its subclasses such
+    as IPF.Note.OutlookHomepage, IPF.Imap, and a plain folder without a class, as IMAP clients create them)."""
+    cls = (folder_class or "").strip().lower()
+    if not cls:
+        return FOLDER_TAG_KIND.get(tag, MAIL if tag == "Folder" else None)
+    if cls in ("ipf", "ipf.imap") or cls == "ipf.note" or cls.startswith("ipf.note."):
+        return MAIL
+    return KIND_OF_CLASS.get(cls)
+
+
 WELL_KNOWN_SPECIAL = {"inbox": "inbox", "sentitems": "sent", "drafts": "drafts", "deleteditems": "trash",
                       "junkemail": "junk"}
 WELL_KNOWN_DEFAULT = {"calendar": CALENDAR, "contacts": CONTACTS, "tasks": TASKS}
@@ -1518,7 +1532,7 @@ class EwsSession(TargetSession):
         for el in rows:
             ident = el.find(t_("FolderId"))
             fid = ident.get("Id") if ident is not None else ""
-            if not fid or _local(el.tag) == "SearchFolder" or KIND_OF_CLASS.get(_text(el, "FolderClass").lower()) != kind:
+            if not fid or _local(el.tag) == "SearchFolder" or index_kind(_text(el, "FolderClass"), _local(el.tag)) != kind:
                 continue
             path, cur, hops = [], fid, 0
             while cur in names and hops < 64:

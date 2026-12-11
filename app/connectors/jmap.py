@@ -840,7 +840,7 @@ class JmapSession(TargetSession):
         position = 0
         while True:
             got = c.api([("Email/query", {"accountId": acc, "filter": {"inMailbox": box}, "position": position,
-                                          "limit": page}, "q"),
+                                          "limit": page, "calculateTotal": True}, "q"),
                          ("Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                                         "properties": props}, "g")], [CORE, CAP_MAIL])
             ids = got["q"][1].get("ids") or []
@@ -1163,7 +1163,7 @@ class JmapSession(TargetSession):
         page, position = c.page_size(), 0
         while True:
             got = c.api([("Email/query", {"accountId": acc, "filter": {"inMailbox": box}, "position": position,
-                                          "limit": page}, "q"),
+                                          "limit": page, "calculateTotal": True}, "q"),
                          ("Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
                                         "properties": props}, "g")], [CORE, CAP_MAIL])
             ids = got["q"][1].get("ids") or []
@@ -1175,7 +1175,9 @@ class JmapSession(TargetSession):
                                                 rec.get("sentAt") or rec.get("receivedAt"), sender, rec.get("subject"),
                                                 marks[0] if marks else None))
             position += len(ids)
-            if len(ids) < page:
+            total = got["q"][1].get("total")
+            # a server may cap a page below the limit asked: only the total says the end (RFC 8620 5.5)
+            if not ids or (total is not None and position >= int(total)) or (total is None and len(ids) < page):
                 return out
 
     def info(self) -> dict:
