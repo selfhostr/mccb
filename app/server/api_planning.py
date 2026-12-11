@@ -162,6 +162,8 @@ def delta_job(jid: int):
         raise HTTPException(404, "unknown job")
     if r["status"] not in repo.JOB_FINAL:
         raise HTTPException(409, f"job still active ('{r['status']}')")
+    if r["mode"] == "fill":
+        raise HTTPException(409, "a fill missing job has no final resync: run it again to fill what is still missing")
     if db.q1(f"SELECT id FROM jobs WHERE account_id=? AND id<>? AND status IN {ACTIVE}", (r["account_id"], jid)):
         raise HTTPException(409, "another job is active for this mailbox")
     db.ex("UPDATE jobs SET status='queued', mode='delta', error=NULL, finished_at=NULL, phase='precheck', "

@@ -2114,9 +2114,10 @@ class JobRunner:
 
 
 def run_job(job_id: int, worker_id: str) -> None:
-    r = db.q1("SELECT a.source_kind, a.target_kind FROM jobs j JOIN accounts a ON a.id=j.account_id WHERE j.id=?",
-              (job_id,))
-    if r is not None and ((r["source_kind"] or "pst") != "pst" or r["target_kind"]):
+    r = db.q1("SELECT a.source_kind, a.target_kind, j.mode FROM jobs j JOIN accounts a ON a.id=j.account_id "
+              "WHERE j.id=?", (job_id,))
+    # fill missing always takes the connector route: a PST to the server of the mailbox included
+    if r is not None and ((r["source_kind"] or "pst") != "pst" or r["target_kind"] or r["mode"] == "fill"):
         from .connector_runner import ConnectorJobRunner
         ConnectorJobRunner(job_id, worker_id).run()
         return
