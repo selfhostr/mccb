@@ -8,6 +8,8 @@
 	 * A file (PST, mbox, EML) is migrated from the Files page, not from here.
 	 * The destination can also be a Microsoft 365 tenant saved on the Servers page: a row then only gives the address
 	 * of the mailbox in the tenant (the tenant holds the credentials), and the mailbox is created for that tenant.
+	 * An address that already has a mailbox there (typed, or refused by the server) is offered as that mailbox: only its
+	 * source is set, as for the mailboxes listed under "already added".
 	 */
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Check from '@lucide/svelte/icons/check';
@@ -22,6 +24,7 @@
 	import { errorText, post, put } from '../../lib/api/client.ts';
 	import type { Account, EndpointInput, Server, SourceConnection } from '../../lib/api/types.ts';
 	import { isSecret, kindLabel } from '../../lib/logic/connector.ts';
+	import { findMailbox, mailboxExists } from '../../lib/logic/destination.ts';
 	import type { ListColumn, ListRow } from '../../lib/logic/mailboxList.ts';
 	import { kindIcon, kindMark, providerOf } from '../../lib/logic/providers.ts';
 	import { isDirectory, mailboxFields } from '../../lib/logic/serverKinds.ts';
@@ -78,10 +81,12 @@
 		status: 'idle' | 'busy' | 'added' | 'failed';
 		error: string | null;
 		sourceFailed: boolean;
+		/** The server refused the address: a mailbox of the destination has it already. */
+		taken: number | null;
 	}
 
 	let nextKey = 1;
-	const newRow = (): Row => ({ key: nextKey++, src: {}, email: '', password: '', login: '', accountId: null, existing: false, hasPassword: false, status: 'idle', error: null, sourceFailed: false });
+	const newRow = (): Row => ({ key: nextKey++, src: {}, email: '', password: '', login: '', accountId: null, existing: false, hasPassword: false, status: 'idle', error: null, sourceFailed: false, taken: null });
 
 	// The form starts from the props once: later changes of the props do not rewrite what is typed.
 	// The source starts on the first server, the destination on another one when there is one.
@@ -209,6 +214,26 @@
 		router.go(url);
 	}
 
+	/** The mailbox a new row would collide with: typed before sending, or named by the server's refusal. */
+	function clash(row: Row): Account | null {
+		if (row.accountId != null || row.status === 'added') return null;
+		const email = targetEmail(row);
+		const found = row.taken != null ? data.accounts.get(row.taken) : email ? findMailbox(data.accounts.values(), tenant ? { tenant: tenant.id } : { server: Number(serverId) }, email) : null;
+		return found && !rows.some((r) => r.accountId === found.id) ? found : null;
+	}
+
+	/** The row goes to that mailbox: what is typed for the source stays, only the source is set. */
+	function useExisting(row: Row, a: Account) {
+		row.accountId = a.id;
+		row.existing = true;
+		row.hasPassword = a.has_password;
+		row.email = a.email;
+		row.login = a.login ?? '';
+		row.status = 'idle';
+		row.error = null;
+		row.taken = null;
+	}
+
 	function addExisting(list: Account[]) {
 		const made = list.map((a) => {
 			const row = newRow();
@@ -284,6 +309,7 @@
 			row.status = 'busy';
 			row.error = null;
 			row.sourceFailed = false;
+			row.taken = null;
 			try {
 				let id = row.accountId;
 				if (row.existing && row.password) data.upsertAccount(await put<Account>(`/accounts/${row.accountId}`, { password: row.password }));
@@ -307,6 +333,7 @@
 			} catch (err) {
 				row.status = 'failed';
 				row.error = errorText(err);
+				row.taken = mailboxExists(err)?.account_id ?? null;
 			}
 		}
 		busy = false;
@@ -410,6 +437,7 @@
 							{@const done = row.status === 'added'}
 							{@const live = !blank(row)}
 							{@const destLocked = done || busy || row.accountId != null}
+							{@const other = clash(row)}
 							<div class={`flex flex-col gap-1 py-2 ${i ? 'border-t border-line' : ''}`} data-testid="new-row" data-status={row.status}>
 								<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
 									<div class="grid min-w-0 flex-[2] grid-cols-(--src) gap-2">
@@ -452,7 +480,13 @@
 										{/if}
 									</div>
 								</div>
-								{#if row.status !== 'idle'}
+								{#if other && !busy}
+									<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2" data-testid="new-row-exists">
+										<span class="min-w-0">{m.migrations_new_row_exists({ destination: targetName })}</span>
+										<Button variant="ghost" icon={Check} onclick={() => useExisting(row, other)} data-testid="new-use-existing">{m.migrations_new_use_existing()}</Button>
+									</div>
+								{/if}
+								{#if row.status !== 'idle' && !(row.status === 'failed' && other)}
 									<div class="flex min-w-0 flex-wrap items-baseline gap-x-2">
 										{#if row.status === 'busy'}
 											<Plate icon={Hourglass} label={m.migrations_new_row_adding()} />

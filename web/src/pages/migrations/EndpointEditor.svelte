@@ -140,6 +140,8 @@
 	export const changed = () => (connection ? false : kind ? dirty || !sameAsStored : !!storedKind);
 	/** Written to a tenant (picked or stored): the route dialog says so in its summary. */
 	export const tenantName = () => tenant?.name ?? null;
+	/** Still written to the tenant it was in: its settings change, its history stays (the server asks about the root folder). */
+	export const sameTenant = () => tenantId != null && tenantId === storedTenant;
 
 	async function test() {
 		const missing = missingNames();
@@ -221,7 +223,9 @@
 			<Button icon={FlaskConical} loading={testing} onclick={test} data-testid={`route-${role}-test`}>{m.migrations_route_test()}</Button>
 			{#if probe}
 				<span class="inline-flex min-w-0 items-center gap-2" data-testid={`route-${role}-result`}>
-					{#if probe.ok}
+					{#if probe.ok && probe.warning}
+						<Plate tone="advisory" icon={TriangleAlert} label={m.migrations_route_test_warning()} />
+					{:else if probe.ok}
 						<Plate tone="signal" icon={CircleCheck} label={m.migrations_route_test_ok()} />
 					{:else}
 						<Plate tone="warning" icon={TriangleAlert} label={(probe.error_kind && KIND_WORDS[probe.error_kind]) || probe.error_kind || m.migrations_route_test_failed()} />
@@ -230,6 +234,7 @@
 			{/if}
 		</div>
 		{#if probe}<p class="m-0 font-mono text-xs break-words text-ink-2">{prefs.text(probe.msg)}</p>{/if}
+		{#if probe?.ok && typeof probe.warning === 'string' && probe.warning}<p class="m-0 text-xs text-advisory-ink" data-testid={`route-${role}-warning`}>{prefs.text(probe.warning)}</p>{/if}
 		{#if probe?.ok && role === 'source' && 'size' in probe}
 			<p class="m-0 text-xs text-ink-2" data-testid="route-source-size">{probe.size ? m.migrations_size_probe({ size: `${probe.size.approx ? '≈ ' : ''}${fmtBytes(probe.size.bytes)}` }) : m.migrations_size_probe_later()}</p>
 		{/if}

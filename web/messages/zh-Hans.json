@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "授予写入权限",
 	"provision_grant_title": "为 {name} 授予写入权限",
 	"provision_grant_text": "请使用租户的全局管理员登录：写入权限（Mail.ReadWrite、Calendars.ReadWrite、Contacts.ReadWrite、Tasks.ReadWrite.All）将添加到之前创建的应用，并获得管理员同意。不会创建新应用，也不会创建新密钥。",
-	"provision_granted": "已授予写入权限"
+	"provision_granted": "已授予写入权限",
+	"migrations_new_row_exists": "{destination} 中已有使用此地址的邮箱。",
+	"files_migrate_use_existing": "将此文件用于现有邮箱",
+	"files_migrate_use_existing_kept": "将此文件用于现有邮箱（保留 {file} 的历史记录）",
+	"files_migrate_with_file": "添加到现有邮箱（{count}）",
+	"files_migrate_with_file_hint": "这些邮箱已有文件：此文件将成为它们的来源，之前文件的历史记录会保留。",
+	"files_migrate_with_file_current": "当前文件：{file}",
+	"migrations_new_use_existing": "使用现有邮箱",
+	"migrations_bulk_tenant": "{count} 个所选邮箱位于 Microsoft 365 租户中：服务器和密码不适用于它们；若租户邮箱即其地址，新域名也会重命名该租户邮箱。",
+	"targets_root_ask": "是否在新的根文件夹下重新发送全部内容？",
+	"targets_root_ask_hint": "租户中的根文件夹已更改。重新发送会将全部内容复制到新根文件夹下；保留历史则已发送的内容保持原位，只有新项目放到新根文件夹下。",
+	"targets_root_resend": "全部重新发送",
+	"targets_root_keep": "保留历史，仅新项目",
+	"migrations_test_warning": "可用，但有警告",
+	"migrations_test_with_warning": "{name}：警告",
+	"migrations_route_test_warning": "可用，但有警告",
+	"provision_error_app_changed": "“通过 Microsoft 连接”创建的应用程序已不是此连接正在使用的应用程序。请手动为正在使用的应用程序添加写入权限。",
+	"migrations_csv_tenant_columns": "target_connection（租户名称）和 target_mailbox 列（与导出格式相同）会将该行发送到该租户。"
 }

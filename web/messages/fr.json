@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Accorder l'accès en écriture",
 	"provision_grant_title": "Accorder l'accès en écriture à {name}",
 	"provision_grant_text": "Connectez-vous avec un administrateur global du tenant : les permissions d'écriture (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) sont ajoutées à l'application créée auparavant, avec le consentement administrateur. Pas de nouvelle application, pas de nouveau secret.",
-	"provision_granted": "Accès en écriture accordé"
+	"provision_granted": "Accès en écriture accordé",
+	"migrations_new_row_exists": "Une boîte avec cette adresse existe déjà dans {destination}.",
+	"files_migrate_use_existing": "Utiliser ce fichier pour la boîte existante",
+	"files_migrate_use_existing_kept": "Utiliser ce fichier pour la boîte existante (l'historique de {file} est conservé)",
+	"files_migrate_with_file": "Ajouter à une boîte existante ({count})",
+	"files_migrate_with_file_hint": "Ces boîtes ont déjà un fichier : celui-ci devient leur source, et l'historique du fichier précédent est conservé.",
+	"files_migrate_with_file_current": "Fichier actuel : {file}",
+	"migrations_new_use_existing": "Utiliser la boîte existante",
+	"migrations_bulk_tenant": "{count} boîtes sélectionnées sont dans un tenant Microsoft 365 : le serveur et le mot de passe ne s'y appliquent pas, et un nouveau domaine renomme aussi leur boîte du tenant quand c'était leur adresse.",
+	"targets_root_ask": "Tout renvoyer sous le nouveau dossier racine ?",
+	"targets_root_ask_hint": "Le dossier racine dans le tenant change. Tout renvoyer recopie tout sous la nouvelle racine ; garder l'historique laisse ce qui a été envoyé où il est et ne met que les nouveaux éléments sous la nouvelle racine.",
+	"targets_root_resend": "Tout renvoyer",
+	"targets_root_keep": "Garder l'historique, seulement les nouveaux éléments",
+	"migrations_test_warning": "Fonctionne, avec un avertissement",
+	"migrations_test_with_warning": "{name} : avertissement",
+	"migrations_route_test_warning": "Fonctionne, avec un avertissement",
+	"provision_error_app_changed": "L'application créée par Connecter avec Microsoft n'est plus celle qu'utilise cette connexion. Ajoutez à la main les permissions d'écriture à l'application utilisée.",
+	"migrations_csv_tenant_columns": "Les colonnes target_connection (le nom d'un tenant) et target_mailbox, telles que l'export les écrit, envoient une ligne vers ce tenant."
 }

@@ -1381,5 +1381,22 @@
 	"provision_grant_menu": "Conceder acceso de escritura",
 	"provision_grant_title": "Conceder acceso de escritura a {name}",
 	"provision_grant_text": "Inicie sesión con un administrador global del tenant: los permisos de escritura (Mail.ReadWrite, Calendars.ReadWrite, Contacts.ReadWrite, Tasks.ReadWrite.All) se añaden a la aplicación creada antes, con el consentimiento del administrador. Ninguna aplicación nueva, ningún secreto nuevo.",
-	"provision_granted": "Acceso de escritura concedido"
+	"provision_granted": "Acceso de escritura concedido",
+	"migrations_new_row_exists": "Ya existe un buzón con esta dirección en {destination}.",
+	"files_migrate_use_existing": "Usar este archivo para el buzón existente",
+	"files_migrate_use_existing_kept": "Usar este archivo para el buzón existente (se conserva el historial de {file})",
+	"files_migrate_with_file": "Añadir a un buzón existente ({count})",
+	"files_migrate_with_file_hint": "Estos buzones ya tienen un archivo: este pasa a ser su origen y se conserva el historial del archivo anterior.",
+	"files_migrate_with_file_current": "Archivo actual: {file}",
+	"migrations_new_use_existing": "Usar el buzón existente",
+	"migrations_bulk_tenant": "{count} buzones seleccionados están en un tenant de Microsoft 365: el servidor y la contraseña no se aplican, y un dominio nuevo también renombra su buzón del tenant cuando era su dirección.",
+	"targets_root_ask": "¿Enviar todo de nuevo bajo la nueva carpeta raíz?",
+	"targets_root_ask_hint": "La carpeta raíz en el tenant cambia. Enviar todo de nuevo lo copia todo bajo la nueva raíz; conservar el historial deja lo enviado donde está y pone solo los elementos nuevos bajo la nueva raíz.",
+	"targets_root_resend": "Enviar todo de nuevo",
+	"targets_root_keep": "Conservar el historial, solo elementos nuevos",
+	"migrations_test_warning": "Funciona, con una advertencia",
+	"migrations_test_with_warning": "{name}: advertencia",
+	"migrations_route_test_warning": "Funciona, con una advertencia",
+	"provision_error_app_changed": "La aplicación creada por Conectar con Microsoft ya no es la que usa esta conexión. Añada a mano los permisos de escritura a la aplicación en uso.",
+	"migrations_csv_tenant_columns": "Las columnas target_connection (el nombre de un tenant) y target_mailbox, tal como las escribe la exportación, envían una línea a ese tenant."
 }
