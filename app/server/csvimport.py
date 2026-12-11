@@ -3,7 +3,8 @@ UTF-8 (with or without BOM), UTF-16 (with or without BOM: Excel "Unicode text") 
 
 With a header, optional columns may follow (any order, any of them): `pst` (file name of an uploaded PST), `mail`,
 `calendar`, `contacts` (content toggles: 1/0, yes/no, true/false, oui/non), `source_kind` and `source_<field>` (the
-settings of the source connector, `source_password` for its secret). A file without a header stays
+settings of the source connector, `source_password` for its secret), `target_connection` and `target_mailbox` (a
+mailbox written to a Microsoft 365 tenant: the name of the tenant connection, the mailbox there). A file without a header stays
 `email;password;login`. The export (`GET /api/accounts/export-csv`) writes the same columns, never a password."""
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ HEADER_WORDS = {"email", "e-mail", "mail", "adresse", "courriel", "login", "iden
 TOGGLES = ("mail", "calendar", "contacts")
 TRUE_WORDS = {"1", "true", "yes", "y", "oui", "o", "x", "on"}
 FALSE_WORDS = {"0", "false", "no", "n", "non", "off", ""}
+# a mailbox written to a tenant (target_links.py): the name of its connection and the tenant mailbox
+TARGET_COLS = ("target_connection", "target_mailbox")
 # the first column named `mail` is the address in a file of earlier versions: it is a toggle only next to `email`
 
 
@@ -95,7 +98,7 @@ def parse_ext(data: bytes, need_password: bool = True) -> tuple[list[dict], list
                         cols["password"] = i
                     elif c in ("login", "identifiant"):
                         cols["login"] = i
-                    elif c in TOGGLES or c in ("pst", "source_kind") or c.startswith("source_"):
+                    elif c in TOGGLES or c in ("pst", "source_kind") + TARGET_COLS or c.startswith("source_"):
                         extra[c] = i
                 continue
         def get(k: str) -> str:
@@ -137,6 +140,9 @@ def _extended(row: dict, rec: list[str], extra: dict[str, int]) -> str | None:
         opts[t] = v in TRUE_WORDS
     if opts:
         row["options"] = opts
+    for c in TARGET_COLS:
+        if cell(c):
+            row[c] = cell(c)
     kind = cell("source_kind").lower() if "source_kind" in extra else ""
     cfg = {n[len("source_"):]: cell(n) for n in extra if n.startswith("source_") and n != "source_kind" and cell(n)}
     if kind or cfg:

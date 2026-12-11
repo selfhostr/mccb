@@ -202,6 +202,9 @@ class _FillCand:
     import_id: str
     name: str | None = None
     why: str | None = None  # fillmatch.BY_*: present; None: missing
+    to: str | None = None           # mail: the To header (None: not read)
+    attachments: int | None = None  # mail: attachments seen in the message (None: only its header was read)
+    size: int | None = None         # bytes: as listed, else the item read
 
 
 class ConnectorJobRunner(JobRunner):
@@ -1182,6 +1185,20 @@ class ConnectorJobRunner(JobRunner):
         stats = {p: fill.counters() for p in phases}
         state = {"options": opts.view(), "dry_run": dry, "kinds": stats, "folders": [], "notes": [],
                  "incomplete": [], "target_folders": {}, "started_at": time.time()}
+        given = fill.state_of(self.job)
+        # an apply of a reviewed dry run: only the items ticked there are written (fill_selected), weak matches ticked
+        # are written all the same (forced). None: every missing item
+        self._fill_only, self._fill_force = fill.selection_of(given)
+        if given.get("selection"):
+            state["selection"] = given["selection"]
+            self.log(f"Only the {len(self._fill_only or ())} item(s) selected on the dry run of job "
+                     f"{given['selection'].get('from_job')} may be written"
+                     + (f", {len(self._fill_force)} of them found present by a weaker rule and written all the same"
+                        if self._fill_force else ""))
+        if given.get("pst_id"):  # compared with another file than the mailbox's own: kept for a rerun, an apply
+            state.update(pst_id=given["pst_id"], pst=given.get("pst"))
+            self.log(f"Compared with the file {(given.get('pst') or {}).get('filename')!r} (id {given['pst_id']}), not "
+                     "the source of the mailbox")
         if opts.into == "recovered" and any(p != MAIL for p in phases):
             state["notes"].append("recovered folder: calendars and contacts go to the collections they map to")
         self.report["fill"] = state
@@ -1406,7 +1423,11 @@ class ConnectorJobRunner(JobRunner):
                 st["unreadable"] += 1
                 fst["unreadable"] += 1
                 continue
-            out.append(_FillCand(it, entry, rows.get(it.key), import_id, name))
+            cand = _FillCand(it, entry, rows.get(it.key), import_id, name)
+            cand.size = it.size if it.size is not None else (len(raw) if it.key not in heads else None)
+            if p == MAIL:
+                cand.to, cand.attachments = fill.list_fields(raw, it.key not in heads)
+            out.append(cand)
         if self.source.native_code:
             self._mark()
         return out
@@ -1426,21 +1447,31 @@ class ConnectorJobRunner(JobRunner):
                      dry: bool) -> None:
         """Counts and records the outcome of the comparison of a folder; an apply queues the missing items."""
         out = []
+        only, force = getattr(self, "_fill_only", None), getattr(self, "_fill_force", None) or set()
         for c in cands:
             it, entry, r = c.item, c.entry, c.row
             when = entry.date if entry.date is not None else (it.date.timestamp() if it.date is not None else None)
-            if c.why:
+            listed = (it.key, when, entry.sender, entry.label)
+            extra = (c.to, c.size, c.attachments)
+            key = (p, fk, it.key)
+            forced = bool(c.why) and c.why in fillmatch.WEAK and not dry and key in force
+            if c.why and not forced:
                 self._fill_present(st, fst, c.why)
                 if c.why in fillmatch.WEAK:  # no id both sides share: listed, for a check by eye
-                    out.append((self.job_id, p, fk, target, it.key, when, entry.sender, entry.label,
-                                fill.WEAK_STATUS[c.why]))
+                    out.append((self.job_id, p, fk, target, *listed, fill.WEAK_STATUS[c.why], *extra, 0))
                 if not dry and r is not None and r["status"] in ("pending", "inflight", "error"):
                     # left unfinished by an earlier run, on the target meanwhile: never written again
                     self.set_item(r["id"], "skipped", f"{FILL_PRESENT} ({c.why})")
+            elif not dry and only is not None and key not in only:
+                # missing, but not ticked on the dry run that was reviewed: listed, never written
+                st["not_selected"] = st.get("not_selected", 0) + 1
+                out.append((self.job_id, p, fk, target, *listed, fill.NOT_SELECTED, *extra, 0))
             else:
                 st["missing"] += 1
                 fst["missing"] += 1
-                out.append((self.job_id, p, fk, target, it.key, when, entry.sender, entry.label, "missing"))
+                if forced:
+                    st["forced"] = st.get("forced", 0) + 1
+                out.append((self.job_id, p, fk, target, *listed, "missing", *extra, int(forced)))
                 if not dry:  # written by the normal pipeline (an existing row of the item is reused)
                     ts = it.date.timestamp() if it.date is not None else None
                     self._mirror_entries.setdefault((kind, fk), []).append(
@@ -1481,7 +1512,8 @@ class ConnectorJobRunner(JobRunner):
             return
         with db.tx() as c:
             c.executemany("INSERT INTO fill_missing(job_id, kind, folder, target, item_key, date, sender, subject, "
-                          "status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                          "status, recipients, size, attachments, forced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          rows)
         rows.clear()
 
     def count_errors(self) -> int:
@@ -1500,7 +1532,7 @@ class ConnectorJobRunner(JobRunner):
     def _fill_outcome(self, phases: list[str], stats: dict) -> None:
         """After an apply: what became of each missing item (written, error, skipped: found on the target when
         written), from the items table. The rows of the weak matches are left as they are."""
-        weak = tuple(fill.WEAK_STATUS.values())
+        weak = tuple(fill.WEAK_STATUS.values()) + (fill.NOT_SELECTED,)
         for p in phases:
             kind = CARRIED[p]
             sub = ("FROM items i WHERE i.account_id=? AND i.pst_key=? AND i.kind=? "

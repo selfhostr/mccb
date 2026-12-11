@@ -349,6 +349,49 @@ def _migrate_job_trigger(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_tenant_unique(conn: sqlite3.Connection) -> None:
+    """One internal server per connection and one account per tenant mailbox (target_links.py), as unique indexes.
+    A database written before them may hold duplicates: the accounts of a second internal server move to the first
+    when their address is free there, an emptied duplicate is deleted, one still holding accounts stays a plain server
+    (listed again, nothing lost); a second account on a tenant mailbox keeps its target but loses the link (its
+    destination is then its own settings, without secret: it asks to be set again). Logged, never fatal."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='servers_connection'").fetchone() and \
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='accounts_target_mailbox'").fetchone():
+        return
+    import logging
+    log = logging.getLogger("db")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for d in conn.execute("SELECT connection_id, MIN(id) AS keep FROM servers WHERE connection_id IS NOT NULL "
+                              "GROUP BY connection_id HAVING COUNT(*) > 1").fetchall():
+            for s in conn.execute("SELECT id FROM servers WHERE connection_id=? AND id<>?", (d[0], d[1])).fetchall():
+                conn.execute("UPDATE accounts SET server_id=? WHERE server_id=? AND email NOT IN "
+                             "(SELECT email FROM accounts WHERE server_id=?)", (d[1], s[0], d[1]))
+                if conn.execute("SELECT 1 FROM accounts WHERE server_id=?", (s[0],)).fetchone():
+                    conn.execute("UPDATE servers SET connection_id=NULL WHERE id=?", (s[0],))
+                    log.warning("server %s: second internal server of connection %s, kept as a plain server", s[0], d[0])
+                else:
+                    conn.execute("DELETE FROM servers WHERE id=?", (s[0],))
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS servers_connection ON servers(connection_id) "
+                     "WHERE connection_id IS NOT NULL")
+        seen: set[tuple[int, str]] = set()
+        for a in conn.execute("SELECT id, target_connection_id, lower(json_extract(target_config, '$.mailbox')) "
+                              "FROM accounts WHERE target_connection_id IS NOT NULL AND target_kind IS NOT NULL "
+                              "ORDER BY id").fetchall():
+            k = (a[1], a[2])
+            if k in seen:
+                conn.execute("UPDATE accounts SET target_connection_id=NULL WHERE id=?", (a[0],))
+                log.warning("account %s: second account on mailbox %s of connection %s, link dropped", a[0], a[2], a[1])
+            seen.add(k)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_target_mailbox ON accounts(target_connection_id, "
+                     "lower(json_extract(target_config, '$.mailbox'))) WHERE target_connection_id IS NOT NULL AND "
+                     "target_kind IS NOT NULL")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Migrations: psts.source/origin/received_bytes/fetch_spec, jobs.rate_bytes, jobs.tuning, servers.tuning/builders,
     items(pst_id) -> items(pst_key = PST fingerprint), kv keys `pst:<id>:crash_skips` -> `pst:<sha>:...`,
@@ -381,6 +424,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # set: the server is the internal one of that connection (a tenant used as destination, see tenant_server()):
     # it holds the accounts whose target is the connection, and is not listed on the Servers page
     _add_column(conn, "servers", "connection_id INTEGER")
+    # what a job writes to (target_links.job_key): two jobs with the same key never run at once (worker.claim)
+    _add_column(conn, "jobs", "target_key TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS jobs_target_key ON jobs(target_key)")
+    _migrate_tenant_unique(conn)
     _add_column(conn, "items", "source_ref TEXT")
     # mirror mode (docs/planning.md "Mirror"): accounts.opt_mirror opts the account in; items.version is the version of
     # the item at the source when it was last written (mail: its flags, others: etag or equivalent); items.stamp is the
@@ -395,6 +442,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _add_column(conn, "jobs", "mirror TEXT")
     # fill missing (docs/fill-missing.md): {options, dry_run, kinds: {counters}, folders: [...], notes} of a fill job
     _add_column(conn, "jobs", "fill TEXT")
+    # the list of a fill job, for a review before writing: recipients (To), size in bytes, attachments (None: not
+    # known without reading the body), selected (the admin's choice on a dry run, None: the default, the missing ones
+    # ticked and the weak matches not), forced (an apply: a weak match written because it was ticked)
+    for ddl in ("recipients TEXT", "size INTEGER", "attachments INTEGER", "selected INTEGER",
+                "forced INTEGER NOT NULL DEFAULT 0"):
+        _add_column(conn, "fill_missing", ddl)
+    # the items an apply of fill missing may write, as ticked on its dry run (fill.apply_from): one set per apply,
+    # named in the state of the apply job (fill.selection.id); forced: a weak match ticked to be written all the same
+    conn.execute("CREATE TABLE IF NOT EXISTS fill_selected (sel TEXT NOT NULL, kind TEXT NOT NULL, folder TEXT NOT NULL, "
+                 "item_key TEXT NOT NULL, forced INTEGER NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX IF NOT EXISTS fill_selected_sel ON fill_selected(sel)")
     _add_column(conn, "jobs", "rate_bytes REAL")  # bytes/s (sliding 60 s)
     _add_column(conn, "jobs", "tuning TEXT")      # JSON {mode, builders, connections, fallback}
     _add_column(conn, "jobs", "bytes_ok INTEGER")  # bytes of mail imported for the source of the job, all runs

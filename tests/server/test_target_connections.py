@@ -101,11 +101,13 @@ def test_create_a_mailbox_in_a_tenant(client):
     assert client.get(f"/api/servers/{srv['id']}").status_code == 200
     assert client.put(f"/api/servers/{srv['id']}", json=SRV).status_code == 409
     assert client.delete(f"/api/servers/{srv['id']}").status_code == 409
-    # a second mailbox goes to the same internal server; an address is unique per tenant
+    # a second mailbox goes to the same internal server; a tenant mailbox has one account
     b = tenant_account(client, conn["id"], "bob@example.com", target_config={"import_mode": "draft"})
     assert b["server_id"] == a["server_id"] and b["target"]["config"]["import_mode"] == "draft"
     r = client.post("/api/accounts", json={"target_connection_id": conn["id"], "email": BOX})
-    assert r.status_code == 409 and "tenant" in r.json()["detail"]
+    assert r.status_code == 409 and r.json()["detail"] == {
+        "code": "mailbox_exists", "msg": "this mailbox already exists in this tenant", "account_id": a["id"],
+        "pst_id": None}
     # the view of the connection counts its destinations
     got = client.get(f"/api/source-connections/{conn['id']}").json()
     assert got["targets"] == 2 and got["accounts"] == 0 and got["can_target"] is True
@@ -274,8 +276,10 @@ def test_testing_a_tenant_mailbox_tests_the_tenant(client, graph):
     a = tenant_account(client, conn["id"])
     graph.roles = READ_ROLES
     res = client.post(f"/api/accounts/{a['id']}/test").json()
-    assert set(res) == {"target"} and res["target"]["ok"] is False and "Mail.ReadWrite" in res["target"]["msg"]
-    assert client.get(f"/api/accounts/{a['id']}").json()["status"] == "error"
+    # read only: a warning (fill missing can compare), not an error
+    assert set(res) == {"target"} and res["target"]["ok"] is True and res["target"]["warning"] is True
+    assert "Mail.ReadWrite" in res["target"]["msg"]
+    assert client.get(f"/api/accounts/{a['id']}").json()["status"] == "ok"
     graph.roles = READ_ROLES + WRITE_ROLES
     res = client.post(f"/api/accounts/{a['id']}/test").json()
     assert res == {"target": {"ok": True, "msg": "connection successful"}}
@@ -291,10 +295,10 @@ def test_target_probe_through_the_connection(client, graph):
     graph.roles = READ_ROLES
     body = {"role": "target", "connection_id": conn["id"], "config": {"mailbox": BOX}}
     r = client.post("/api/connectors/m365_graph/test", json=body).json()
-    assert r["ok"] is False and r["error_kind"] == "config" and "Mail.ReadWrite" in r["msg"]
+    assert r["ok"] is True and "Mail.ReadWrite" in r["warning"]  # reached and readable, not writable
     graph.roles = READ_ROLES + WRITE_ROLES
     r = client.post("/api/connectors/m365_graph/test", json=body).json()
-    assert r["ok"] is True, r
+    assert r["ok"] is True and "warning" not in r, r
     assert fx.FakeGraph.SECRET not in json.dumps(r)
 
 

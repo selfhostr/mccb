@@ -230,11 +230,19 @@ class Admin:
             raise ProvisionError(f"Microsoft Graph does not offer the permissions {', '.join(missing)} in this tenant.")
         return str(rows[0]["id"]), {v: by_value[v] for v in (*wanted, *optional) if v in by_value}
 
+    def application(self, app_object_id: str) -> dict:
+        """{appId, requiredResourceAccess} of an application (the permissions it lists)."""
+        return self._call("GET", f"/applications/{quote(app_object_id, safe='')}",
+                          params={"$select": "id,appId,requiredResourceAccess"})
+
     def required_access(self, app_object_id: str) -> list[dict]:
         """The requiredResourceAccess of an application (the permissions it lists)."""
-        out = self._call("GET", f"/applications/{quote(app_object_id, safe='')}",
-                         params={"$select": "id,requiredResourceAccess"})
-        return list(out.get("requiredResourceAccess") or [])
+        return list(self.application(app_object_id).get("requiredResourceAccess") or [])
+
+    def sp_app_id(self, sp: str) -> str:
+        """The appId of a service principal (the application it stands for)."""
+        return str(self._call("GET", f"/servicePrincipals/{quote(sp, safe='')}",
+                              params={"$select": "id,appId"}).get("appId") or "")
 
     def add_access(self, app_object_id: str, current: list[dict], role_ids: dict[str, str]) -> None:
         """Lists the Graph roles on the application, keeping every permission it had."""
@@ -571,7 +579,7 @@ def _run_grant(f: Flow, save: Granter) -> None:
         f.step = "consent"
         admin = Admin(f.cloud, token)
         tenant_id, _ = tenant_of(admin, token)
-        if f.tenant_id and tenant_id.lower() != f.tenant_id.lower():
+        if not f.tenant_id or tenant_id.lower() != f.tenant_id.lower():
             raise ProvisionError("The account signed in belongs to another tenant: sign in with an administrator of "
                                  "the tenant of this connection.", "other_tenant")
         with graph_step("roles"):
@@ -579,7 +587,16 @@ def _run_grant(f: Flow, save: Granter) -> None:
         if f.cancel.is_set():
             raise Cancelled()
         with graph_step("read"):
-            current = admin.required_access(f.app_object_id)
+            app = admin.application(f.app_object_id)
+            sp_app = admin.sp_app_id(f.sp_object_id)
+        # the application created by Connect with Microsoft must still be the one this connection uses: never grant
+        # write roles to an application the connection no longer signs in with
+        want = str(f.config.get("client_id") or "").strip().lower()
+        if not want or str(app.get("appId") or "").lower() != want or sp_app.lower() != want:
+            raise ProvisionError("The application created by Connect with Microsoft is no longer the one this "
+                                 "connection uses (its client ID changed): add the write permissions to the "
+                                 "application in use by hand (see docs/exchange.md).", "app_changed")
+        current = list(app.get("requiredResourceAccess") or [])
         with graph_step("update"):
             admin.add_access(f.app_object_id, current, role_ids)
         with graph_step("consent"):

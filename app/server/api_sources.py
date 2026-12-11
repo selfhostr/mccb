@@ -307,6 +307,10 @@ def update_connection(cid: int, body: ConnectionIn):
         sets["notes"] = body.notes
     if "name" in sets:
         target_links.rename_server(cid, sets["name"])
+    if any(str(config.get(k) or "").lower() != str(old_config.get(k) or "").lower() for k in ("client_id", "tenant_id")):
+        # another application (or tenant): the one Connect with Microsoft created is no longer the one in use, so
+        # neither Grant write access nor Remove may act on it any more
+        sets["provisioned"] = None
     if config != old_config or secrets != current:  # the last test no longer says anything about this connection
         sets.update(secret_enc=wiring.dump_secrets(secrets), last_test=None, last_test_result=None)
         _forget(cid)
@@ -447,6 +451,8 @@ def _link_one(r, spec, server_id: int, item: LinkItem, include_tasks: bool | Non
         except ConnectorError as e:
             return str(e)
         config = {k: v for k, v in merged.items() if k in mailbox_names}
+        if target_links.same_mailbox(a, source=(r["kind"], merged)):
+            return target_links.SAME_MAILBOX_MSG
         if item.manual:
             others = [o for o in c.execute("SELECT * FROM accounts WHERE server_id=? AND source_connection_id=? AND id<>?",
                                            (server_id, r["id"], a["id"])).fetchall()
@@ -556,6 +562,8 @@ def grant_write(cid: int):
     secret = str(_stored(r["secret_enc"]).get("client_secret") or "")
     if not secret:
         raise HTTPException(409, "the client secret of this connection is missing: enter it again first")
+    if not str(config.get("tenant_id") or "").strip() or not str(config.get("client_id") or "").strip():
+        raise HTTPException(409, "the tenant ID and the client ID of this connection are needed")
     return _start("grant", config.get("cloud") or "global", save=_save_granted, connection_id=cid,
                   app_object_id=str(prov["app_object_id"]), sp_object_id=str(prov["sp_object_id"]),
                   tenant_id=str(config.get("tenant_id") or ""), config=config, secret=secret)
@@ -568,6 +576,10 @@ def deprovision(cid: int):
     prov = db.jload(r["provisioned"], None)
     if not prov or not prov.get("app_object_id"):
         raise HTTPException(409, "this connection was not created by Connect with Microsoft")
+    n = _linked(cid)
+    if n:  # the application removed, their source or destination would stop working
+        raise HTTPException(409, {"msg": f"{n} account(s) read from or write to this tenant: delete or move them "
+                                         "first", "accounts": n})
     _enabled()
     config = db.jload(r["config"], {}) or {}
     return _start("deprovision", config.get("cloud") or "global", clear=_clear_provisioned, connection_id=cid,
