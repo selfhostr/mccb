@@ -3,16 +3,20 @@
 	 * Fill missing: the options, then a dry run per mailbox. The dry run is a job (the source may be a PST, read only
 	 * in a job's process): the dialog says which mailboxes started one and why the others did not. The list of the
 	 * missing items, and the button that adds them, are in the panel of each job.
+	 * For one mailbox, the comparison can read another valid file instead of its own source (a PST and an OST of the
+	 * same mailbox): the mailbox keeps its own file, the job says which one it compared.
 	 */
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import ScanSearch from '@lucide/svelte/icons/scan-search';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import { untrack } from 'svelte';
 	import { m } from '#lib/paraglide/messages.js';
 	import { errorText, post } from '../../lib/api/client.ts';
 	import type { FillAccount, FillBlockCode, FillRun } from '../../lib/api/types.ts';
 	import { fmtNum } from '../../lib/format.ts';
+	import { otherFiles } from '../../lib/logic/destination.ts';
 	import { emptyForm, type FillForm, fillBody, formProblem, RECOVERED_MAX } from '../../lib/logic/fill.ts';
 	import { startedJobs } from '../../lib/logic/mirror.ts';
 	import { rowHref } from '../../lib/logic/routes.ts';
@@ -29,10 +33,17 @@
 
 	interface Props {
 		ids: number[];
+		/** Opened to compare with another file: the first one is picked. */
+		withFile?: boolean;
 		onclose: () => void;
 	}
 
-	let { ids, onclose }: Props = $props();
+	let { ids, withFile = false, onclose }: Props = $props();
+
+	/** One mailbox: the valid files it can be compared with, besides its own source. */
+	const files = $derived(ids.length === 1 ? otherFiles(data.psts.values(), data.accounts.get(ids[0])?.pst_id) : []);
+	let fileChoice = $state(untrack(() => (withFile && files[0] ? String(files[0].id) : '')));
+	const pstId = $derived(fileChoice && files.some((f) => String(f.id) === fileChoice) ? Number(fileChoice) : null);
 
 	let form = $state<FillForm>(emptyForm());
 	let busy = $state(false);
@@ -56,7 +67,7 @@
 		busy = true;
 		error = null;
 		try {
-			const answer = await post<FillRun>('/runs', fillBody(ids, form, true));
+			const answer = await post<FillRun>('/runs', fillBody(ids, form, true, pstId));
 			const jobs = startedJobs(answer.jobs ?? []);
 			for (const job of jobs) data.upsertJob(job);
 			answered = answer.accounts ?? [];
@@ -85,6 +96,14 @@
 		{#if ids.length > 1}<p class="m-0 font-medium">{m.migrations_fill_selected({ count: fmtNum(ids.length) })}</p>{/if}
 
 		{#if !answered}
+			{#if files.length}
+				<Field label={m.migrations_fill_with_label()} hint={pstId != null ? m.migrations_fill_with_hint() : undefined}>
+					<select class="input" bind:value={fileChoice} data-testid="fill-with">
+						<option value="">{m.migrations_fill_with_own()}</option>
+						{#each files as f (f.id)}<option value={String(f.id)}>{prefs.file(f.filename)}</option>{/each}
+					</select>
+				</Field>
+			{/if}
 			<fieldset class="m-0 flex flex-col gap-2 border-0 p-0">
 				<legend class="mb-1 p-0 font-medium text-ink-2">{m.migrations_fill_scope_label()}</legend>
 				<label class="flex min-h-10 items-start gap-2">
@@ -118,7 +137,7 @@
 				</label>
 				<label class="flex min-h-10 items-center gap-2">
 					<span class="check"><input type="radio" name="fill-into" value="recovered" bind:group={form.into} data-testid="fill-into-recovered" /></span>
-					{m.migrations_fill_into_recovered()}
+					<span><span class="block">{m.migrations_fill_into_recovered()}</span><small class="text-xs text-ink-3">{m.migrations_fill_into_recovered_undo()}</small></span>
 				</label>
 				{#if form.into === 'recovered'}
 					<div class="ml-2 flex flex-col gap-1 border-l-2 border-line pl-5">

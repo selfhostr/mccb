@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/lib/api/client.ts';
 import type { Account } from '../../src/lib/api/types.ts';
 import { addressAt, bulkBody, destinationOptions, findMailbox, mailboxExists, onDestination, otherFiles, probeLook, rootFolderChanged, takesFile, tenantOf } from '../../src/lib/logic/destination.ts';
+import { emptyForm, fillBody, fillFile } from '../../src/lib/logic/fill.ts';
 
 type A = Pick<Account, 'id' | 'server_id' | 'email' | 'login' | 'target' | 'source' | 'pst_id'>;
 const onServer = (id: number, email: string, server = 1, over: Partial<A> = {}): A => ({ id, server_id: server, email, login: email, target: { kind: null, config: {}, has_secret: false }, pst_id: null, ...over });
@@ -92,5 +93,14 @@ describe('destination', () => {
 		expect(probeLook({ ok: true })).toBe('ok');
 		expect(probeLook({ ok: true, warning: 'missing Mail.ReadWrite' })).toBe('warning');
 		expect(probeLook({ ok: true, warning: true })).toBe('warning');
+	});
+
+	it('fill: compares with another file when asked, and says which', () => {
+		const form = { ...emptyForm(new Date('2026-01-02T00:00:00Z')), into: 'original' as const };
+		expect(fillBody([3], form, true, 5)).toEqual({ account_ids: [3], mode: 'fill', dry_run: true, fill: { scope: 'mailbox', into: 'original' }, pst_id: 5 });
+		expect(fillBody([3], form)).not.toHaveProperty('pst_id');
+		expect(fillFile(null)).toBeNull();
+		expect(fillFile({ options: form as never, dry_run: true, pst_id: 5, pst: { id: 5, filename: 'ann.ost' } })).toEqual({ id: 5, filename: 'ann.ost' });
+		expect(fillFile({ options: form as never, dry_run: true, pst_id: 5 })).toEqual({ id: 5, filename: '' });
 	});
 });
