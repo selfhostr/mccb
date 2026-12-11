@@ -1066,7 +1066,7 @@ export interface FillRun {
 	jobs: Job[];
 }
 
-export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content';
+export type FillItemStatus = 'missing' | 'written' | 'error' | 'pending' | 'inflight' | 'skipped' | 'present_by_headers' | 'present_by_content' | 'not_selected';
 
 export interface FillItem {
 	/** The row, for the selection and the preview. */

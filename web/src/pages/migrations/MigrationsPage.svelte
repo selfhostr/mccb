@@ -205,7 +205,7 @@
 		| { kind: 'server' }
 		| { kind: 'bulk-edit' }
 		| { kind: 'mirror'; ids: number[] }
-		| { kind: 'fill'; ids: number[] }
+		| { kind: 'fill'; ids: number[]; withFile?: boolean }
 		| { kind: 'bulk-delete' }
 		| { kind: 'bulk-stop' }
 		| null
@@ -316,7 +316,7 @@
 	/** The mirror resync of the selection, or of one mailbox (its panel, its job). */
 	const openMirror = (ids: number[]) => (dialog = { kind: 'mirror', ids });
 	/** Fill missing for the selection, or for one mailbox (its panel, its job). */
-	const openFill = (ids: number[]) => (dialog = { kind: 'fill', ids });
+	const openFill = (ids: number[], withFile = false) => (dialog = { kind: 'fill', ids, withFile });
 
 	/** The start button of one mailbox's panel: the same dialog as for a selection, with one mailbox. */
 	function startOne(account: Account) {
@@ -327,7 +327,7 @@
 <svelte:window onscroll={onScroll} onresize={measure} />
 
 {#snippet settings(id: number, inJob?: boolean)}
-	<AccountSettings {id} {inJob} onmirror={(accountId) => openMirror([accountId])} onfill={(accountId) => openFill([accountId])} ondetails={(accountId) => (dialog = { kind: 'details', id: accountId })} onupload={uploadFor} onroute={(a) => (dialog = { kind: 'route', account: a })} onedit={(a) => (dialog = { kind: 'edit', account: a })} onstart={startOne} />
+	<AccountSettings {id} {inJob} onmirror={(accountId) => openMirror([accountId])} onfill={(accountId, withFile) => openFill([accountId], withFile)} ondetails={(accountId) => (dialog = { kind: 'details', id: accountId })} onupload={uploadFor} onroute={(a) => (dialog = { kind: 'route', account: a })} onedit={(a) => (dialog = { kind: 'edit', account: a })} onstart={startOne} />
 {/snippet}
 
 <!-- On a wide screen the list stays beside the panel instead of under it. -->
@@ -540,7 +540,7 @@
 {:else if dialog?.kind === 'mirror'}
 	<MirrorDialog ids={dialog.ids} onclose={closeDialog} ondone={imported} />
 {:else if dialog?.kind === 'fill'}
-	<FillDialog ids={dialog.ids} onclose={closeDialog} />
+	<FillDialog ids={dialog.ids} withFile={dialog.withFile} onclose={closeDialog} />
 {:else if dialog?.kind === 'bulk-edit'}
 	<BulkEditDialog ids={split.targets} onclose={closeDialog} />
 {:else if dialog?.kind === 'bulk-delete'}
