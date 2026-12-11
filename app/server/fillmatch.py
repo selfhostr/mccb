@@ -4,17 +4,23 @@ The target was often filled by another tool (a provider's own migration), so not
 items are recognised by their content, from header-level fields only (no body is downloaded). See
 docs/fill-missing.md.
 
-  mail      present when the target has a message with the same Message-ID (and, against Message-IDs reused by
-            broken mailers, the same subject or a date within a day), or a message with the same Date (within the
-            tolerance, a few seconds), the same subject and a compatible From (the same address, or one side without
-            an SMTP address: Exchange gives X.500 addresses to internal senders). The fallback is also tried when
-            the Message-ID is not found: a target that gave a message a new Message-ID still has it. The size is
-            never compared: a conversion changes the bytes. A Message-ID mccb generated for a PST item without one
+  mail      present when the target has a message with the same Message-ID, dated within a day of it and with the
+            same subject (or one side without a subject): Message-IDs reused by broken mailers are told apart.
+            Without a date on one side, the same non-empty subject is needed. Else (a message without a Message-ID,
+            or whose Message-ID the target does not have) a message with the same Date (within the tolerance, a few
+            seconds), the same subject and a compatible From (the same address, or one side without an SMTP address:
+            Exchange gives X.500 addresses to internal senders), and no Message-ID of its own that differs from the
+            source's: this fallback is weaker, and reported as such (present_by_headers). The size is never compared:
+            a conversion changes the bytes. A Message-ID mccb generated for a PST item without one
             (`@pst-import.invalid`) counts as none.
   events    the same UID (with its RECURRENCE-ID for a lone occurrence), else the same SUMMARY and the same DTSTART
-            (as an instant in UTC, or a date for all-day events).
-  contacts  the same UID, else the same FN and the same set of e-mail addresses (case ignored).
+            (as an instant in UTC, or a date for all-day events), reported as weaker (present_by_content).
+  contacts  the same UID, else the same FN and the same set of e-mail addresses (case ignored), weaker as above.
   any       the same X-PST-Import-Id as the item would carry: mccb wrote it (a rerun, an earlier migration).
+
+One target item answers for one source item only, when matched by the weaker rules (headers, content): ten copies at
+the source of one message the target holds once are one present and nine missing. A Message-ID (or a UID) may answer
+for several source items carrying that same id: they are the same message twice at the source.
 
 Every field is normalised by the helpers below, for the source and for the target alike: decoded (RFC 2047),
 whitespace folded, case folded; dates in UTC.
@@ -27,6 +33,7 @@ from datetime import date, datetime, timezone
 from email.header import decode_header, make_header
 from email.parser import HeaderParser
 from email.utils import getaddresses, parsedate_to_datetime
+from urllib.parse import unquote
 
 from ..connectors.base import CALENDAR, CONTACTS, IMPORT_HEADER, MAIL, IndexEntry
 
@@ -39,8 +46,9 @@ _WS = re.compile(r"\s+")
 MAIL_FIELDS = "MESSAGE-ID DATE FROM SUBJECT " + IMPORT_HEADER.upper()
 
 # why an item is present (report keys)
-BY_IMPORT_ID, BY_MESSAGE_ID, BY_HEADERS, BY_UID, BY_CONTENT, BY_MIGRATED = (
-    "import_id", "message_id", "headers", "uid", "content", "migrated")
+BY_IMPORT_ID, BY_MESSAGE_ID, BY_HEADERS, BY_UID, BY_CONTENT, BY_MIGRATED, BY_RESOURCE = (
+    "import_id", "message_id", "headers", "uid", "content", "migrated", "resource")
+WEAK = (BY_HEADERS, BY_CONTENT)  # matched without an id both sides share: listed in the report for a check
 
 
 # ------------------------------------------------------------------ normalisation
@@ -207,58 +215,126 @@ def entry_from_item(folder: str, kind: str, raw: bytes) -> IndexEntry | None:
 
 
 # ------------------------------------------------------------------ the index of a target
+STRONG, WEAKLY = "strong", "weak"  # how a target entry was claimed by a source item
+
+
 @dataclass
 class Index:
-    """What a target holds, for one kind (and one folder, or the whole mailbox)."""
+    """What a target holds, for one kind (and one folder, or the whole mailbox). match() claims the entries it uses:
+    an entry matched by the weaker rules answers for one source item only."""
     tolerance: float = DEFAULT_TOLERANCE
     count: int = 0
     import_ids: set[str] = field(default_factory=set)
-    mids: dict[str, list[tuple[float | None, str]]] = field(default_factory=dict)   # mid -> [(date, subject)]
-    heads: dict[str, list[tuple[float, str | None]]] = field(default_factory=dict)  # subject -> [(date, sender)]
-    uids: set[str] = field(default_factory=set)
-    contents: set[tuple] = field(default_factory=set)
+    entries: list[IndexEntry] = field(default_factory=list)
+    mids: dict[str, list[int]] = field(default_factory=dict)      # message id -> entries
+    heads: dict[str, list[int]] = field(default_factory=dict)     # subject -> entries with a date
+    uids: dict[str, list[int]] = field(default_factory=dict)      # event / contact UID -> entries
+    contents: dict[tuple, list[int]] = field(default_factory=dict)
+    by_import: dict[str, list[int]] = field(default_factory=dict)
+    names: set[tuple[str, str]] = field(default_factory=set)      # (collection, resource name case folded)
+    claimed: dict[int, str] = field(default_factory=dict)         # entry -> STRONG or WEAKLY
 
     def add(self, e: IndexEntry) -> None:
+        i = len(self.entries)
+        self.entries.append(e)
         self.count += 1
         if e.import_id:
             self.import_ids.add(e.import_id)
+            self.by_import.setdefault(e.import_id, []).append(i)
+        if e.resource:
+            self.names.add((collection_key(e.folder), e.resource.casefold()))
         if e.kind == MAIL:
             if e.message_id:
-                self.mids.setdefault(e.message_id, []).append((e.date, e.subject))
+                self.mids.setdefault(e.message_id, []).append(i)
             if e.date is not None:
-                self.heads.setdefault(e.subject, []).append((e.date, e.sender))
+                self.heads.setdefault(e.subject, []).append(i)
             return
         if e.uid:
-            self.uids.add(e.uid)
+            self.uids.setdefault(e.uid, []).append(i)
         key = content_key(e)
         if key is not None:
-            self.contents.add(key)
+            self.contents.setdefault(key, []).append(i)
 
     def extend(self, entries) -> None:
         for e in entries:
             self.add(e)
 
+    def has_import_id(self, import_id: str | None) -> bool:
+        """The target holds an item carrying this import id (mccb wrote it). Claims it."""
+        ids = self.by_import.get(norm_import_id(import_id) or "") if import_id else None
+        if not ids:
+            return False
+        for i in ids:
+            self.claimed[i] = STRONG
+        return True
+
+    def has_name(self, folder: str | None, name: str | None) -> bool:
+        """The collection holds a resource of this name (case ignored): a PUT of that name would land on it."""
+        return bool(folder and name) and (collection_key(folder), name.casefold()) in self.names
+
+    def _free(self, i: int) -> bool:
+        return i not in self.claimed
+
     def match(self, e: IndexEntry) -> str | None:
-        """Why the item is present (BY_*), None when it is missing."""
-        if e.import_id and e.import_id in self.import_ids:
+        """Why the item is present (BY_*), None when it is missing. The entry it matched is claimed. A job compares
+        every item by match_strong() first, then the rest by match_weak(): a weak match never takes the entry a
+        source item of the same id would have matched."""
+        return self.match_strong(e) or self.match_weak(e)
+
+    def match_strong(self, e: IndexEntry) -> str | None:
+        """By an id both sides share: the import id, the Message-ID (with its date and subject), the UID."""
+        if e.import_id and self.has_import_id(e.import_id):
             return BY_IMPORT_ID
         if e.kind == MAIL:
-            if e.message_id:
-                for when, subject in self.mids.get(e.message_id, ()):
-                    if (subject == e.subject or not subject or not e.subject or when is None or e.date is None
-                            or abs(when - e.date) <= MID_DATE_SLACK):
-                        return BY_MESSAGE_ID
-            if e.date is not None:
-                for when, sender in self.heads.get(e.subject, ()):
-                    if abs(when - e.date) <= self.tolerance and senders_agree(sender, e.sender):
-                        return BY_HEADERS
+            for i in self.mids.get(e.message_id or "", ()) if e.message_id else ():
+                if self.claimed.get(i) != WEAKLY and same_message(self.entries[i], e):
+                    self.claimed[i] = STRONG
+                    return BY_MESSAGE_ID
             return None
         if e.uid and e.uid in self.uids:
+            for i in self.uids[e.uid]:
+                if self.claimed.get(i) != WEAKLY:
+                    self.claimed[i] = STRONG
             return BY_UID
-        key = content_key(e)
-        if key is not None and key in self.contents:
-            return BY_CONTENT
         return None
+
+    def match_weak(self, e: IndexEntry) -> str | None:
+        """By the content: an entry no other source item claimed, one to one."""
+        if e.kind == MAIL:
+            if e.date is None:
+                return None
+            for i in self.heads.get(e.subject, ()):
+                t = self.entries[i]
+                if not self._free(i):
+                    continue
+                if t.message_id and e.message_id and t.message_id != e.message_id:
+                    continue  # another message of the same subject and time: the ids say so
+                if abs(t.date - e.date) <= self.tolerance and senders_agree(t.sender, e.sender):
+                    self.claimed[i] = WEAKLY
+                    return BY_HEADERS
+            return None
+        key = content_key(e)
+        if key is not None:
+            for i in self.contents.get(key, ()):
+                if self._free(i):
+                    self.claimed[i] = WEAKLY
+                    return BY_CONTENT
+        return None
+
+
+def same_message(t: IndexEntry, e: IndexEntry) -> bool:
+    """Two mails of one Message-ID are one message: dated within MID_DATE_SLACK of each other, with the same subject
+    or one of them without any. Without a date on either side, the same non-empty subject is needed."""
+    if t.date is None or e.date is None:
+        return bool(t.subject) and t.subject == e.subject
+    if abs(t.date - e.date) > MID_DATE_SLACK:
+        return False
+    return t.subject == e.subject or not t.subject or not e.subject
+
+
+def collection_key(folder: str) -> str:
+    """A collection (DAV URL) or folder name as compared for resource names."""
+    return unquote(folder if folder.endswith("/") else folder + "/").casefold()
 
 
 def senders_agree(a: str | None, b: str | None) -> bool:

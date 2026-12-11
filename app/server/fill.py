@@ -71,11 +71,17 @@ class Options:
                    int(d.get("tolerance", fillmatch.DEFAULT_TOLERANCE)))
 
 
+# fill_missing.status of a source item found present by a weaker rule (no id both sides share): listed for a check
+WEAK_STATUS = {fillmatch.BY_HEADERS: "present_by_headers", fillmatch.BY_CONTENT: "present_by_content"}
+
+
 def counters() -> dict:
     """Per kind. source: items listed in the folders compared; present (with `by`: why), missing, filtered (date
-    range or policy filters), unreadable (the source could not give its keys); written and errors: apply only."""
-    return {"source": 0, "present": 0, "missing": 0, "filtered": 0, "unreadable": 0, "written": 0, "errors": 0,
-            "by": {}}
+    range or policy filters), skipped (given up by an earlier run: a crash of the native library, refused for its
+    size...; not compared, not a source problem), unreadable (the source could not give its keys); written, errors
+    and present_at_write (a DAV resource of its name found there when written, left as it was): apply only."""
+    return {"source": 0, "present": 0, "missing": 0, "filtered": 0, "skipped": 0, "unreadable": 0, "written": 0,
+            "errors": 0, "present_at_write": 0, "by": {}}
 
 
 # ------------------------------------------------------------------ before a job
@@ -200,7 +206,8 @@ MISSING_COLS = "kind, folder, target, item_key, date, sender, subject, status, e
 
 
 def missing(job_id: int, kind: str | None = None, status: str | None = None, offset: int = 0,
-            limit: int = 200) -> dict:
+            limit: int = 200, weak: bool | None = None) -> dict:
+    """`weak`: True only the items found present by a weaker rule, False all but those, None every row."""
     where, params = ["job_id=?"], [job_id]
     if kind:
         where.append("kind=?")
@@ -208,11 +215,21 @@ def missing(job_id: int, kind: str | None = None, status: str | None = None, off
     if status:
         where.append("status=?")
         params.append(status)
+    if weak is not None:
+        statuses = tuple(WEAK_STATUS.values())
+        where.append(f"status {'IN' if weak else 'NOT IN'} ({','.join('?' * len(statuses))})")
+        params.extend(statuses)
     sql = " AND ".join(where)
     total = db.q1(f"SELECT COUNT(*) n FROM fill_missing WHERE {sql}", params)["n"]
     rows = db.q(f"SELECT {MISSING_COLS} FROM fill_missing WHERE {sql} ORDER BY kind, folder, date DESC, id "
                 "LIMIT ? OFFSET ?", (*params, max(1, min(limit, 5000)), max(0, offset)))
-    return {"total": total, "items": [dict(r) for r in rows]}
+    return {"total": total, "items": [dict(r) for r in rows], "incomplete": incomplete(job_id)}
+
+
+def incomplete(job_id: int) -> list[dict]:
+    """The target folders a dry run could not list ({kind, folder, error}): its comparison is incomplete."""
+    job = db.q1("SELECT fill FROM jobs WHERE id=?", (job_id,))
+    return list((db.jload(job["fill"], None) or {}).get("incomplete") or []) if job is not None else []
 
 
 def _iso(ts: float | None) -> str:
@@ -229,6 +246,10 @@ def missing_csv(job_id: int) -> str:
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\r\n")
     w.writerow(["kind", "folder", "target_folder", "date_utc", "from", "subject", "status", "error"])
+    for x in incomplete(job_id):  # the comparison is incomplete: said first, in the same columns
+        w.writerow([x.get("kind") or "", "", _cell(x.get("folder")), "", "", "", "not_compared",
+                    _cell("comparison incomplete: this target folder could not be listed, what it holds is not "
+                          f"counted ({x.get('error') or ''})")])
     last = 0
     while True:  # in pages: a mailbox may miss many thousands of items
         rows = db.q(f"SELECT id, {MISSING_COLS} FROM fill_missing WHERE job_id=? AND id>? ORDER BY id LIMIT 5000",

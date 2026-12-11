@@ -19,6 +19,9 @@ MAIL, CALENDAR, CONTACTS, TASKS = "mail", "calendar", "contacts", "tasks"
 # first words of the error of an item a target did not even send (a collection refusing every item in a row): the
 # runner records it on the item without a log line of its own, and says it once for the collection
 NOT_SENT = "not_sent: "
+# first words of the error of an item a target refused to write because a resource of its name is already there and an
+# add-only session (fill missing) never writes over one: the runner records it as present (skipped), not as an error
+PRESENT_ON_TARGET = "present_on_target: "
 ITEM_KINDS = (MAIL, CALENDAR, CONTACTS, TASKS)
 
 # capabilities (declared in the catalogue, read by the runner and the UI; unknown ones are simply displayed)
@@ -182,14 +185,15 @@ class IndexEntry:
     start: str | None = None      # event: DTSTART normalised ("2024-03-05T10:00Z", or "2024-03-05" all day)
     emails: tuple[str, ...] = ()  # contact: e-mail addresses, lower case, sorted
     label: str = ""               # for the report only: the subject (or summary, name) as read, cut
+    resource: str | None = None   # DAV: the resource name it is stored under, case folded (a PUT of it lands on it)
 
 
 # epochs meaning "these keys cannot be trusted for deletions" (a folder renamed or moved, an unverified identity)
 UNSTABLE_EPOCHS = ("renamed-or-moved", "unverified")
 
-# the only Source methods the mirror calls (app/server/mirror.py wraps the source so that nothing else can be reached)
+# the only Source methods the mirror and fill missing call (mirror.ReadOnlySource: nothing else can be reached)
 READ_ONLY_SOURCE_METHODS = frozenset({"open", "close", "folders", "iter_items", "fetch", "mirror_listing", "key_epoch",
-                                      "exists"})
+                                      "exists", "header_fields"})
 
 
 class Source(abc.ABC):
@@ -288,6 +292,12 @@ class TargetSession(abc.ABC):
     @abc.abstractmethod
     def close(self) -> None:
         """Never raises."""
+
+    # set by a read-only use (a fill missing dry run, FillReadOnly): planning must not create anything (the DAV
+    # discovery creates a default collection when the account has none, unless this is set)
+    no_create = False
+    # set by a fill missing apply: never write over an item already there (DAV: If-None-Match only, see DavSession)
+    add_only = False
 
     def ensure(self) -> None:
         if not self.connected:
@@ -440,7 +450,8 @@ __all__ = [
     "CALENDAR", "CAP_DELETE", "CAP_FLAGS", "CAP_FOLDERS", "CAP_INCREMENTAL", "CAP_INDEX", "CAP_INTERNAL_DATE", "CAP_INVENTORY",
     "CAP_MIRROR", "CAP_MOVE", "CAP_PARALLEL", "CAP_QUOTA", "CAP_READBACK", "CAP_RULES", "CAP_SET_FLAGS", "CAP_UPDATE",
     "CONTACTS", "Changes", "ConnectorError", "DELETE_HARD", "DELETE_SOFT", "DELETE_TRASH", "FetchedItem", "FolderPlan",
-    "IMPORT_HEADER", "IndexEntry", "ITEM_KINDS", "Listing", "UNSTABLE_EPOCHS", "MAIL", "MIRROR_DELETED_FLAG", "OutgoingItem", "READ_ONLY_SOURCE_METHODS",
+    "IMPORT_HEADER", "IndexEntry", "ITEM_KINDS", "Listing", "UNSTABLE_EPOCHS", "MAIL", "MIRROR_DELETED_FLAG", "OutgoingItem",
+    "PRESENT_ON_TARGET", "READ_ONLY_SOURCE_METHODS",
     "RemoteItem", "Source", "SourceFolder", "SourceItem", "TASKS", "Target", "TargetSession", "stamp_import_id",
     "subject_of",
 ]

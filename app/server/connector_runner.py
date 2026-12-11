@@ -19,7 +19,8 @@ from ..connectors import registry, wiring
 from ..connectors import davfix
 from ..connectors.dav import SHARED
 from ..connectors.base import (CAP_DELETE, CAP_INCREMENTAL, CAP_MOVE, CAP_PARALLEL, CAP_READBACK, CAP_SET_FLAGS,
-                               CAP_UPDATE, CALENDAR, CONTACTS, DELETE_HARD, MAIL, NOT_SENT, TASKS, ConnectorError,
+                               CAP_UPDATE, CALENDAR, CONTACTS, DELETE_HARD, MAIL, NOT_SENT, PRESENT_ON_TARGET, TASKS,
+                               ConnectorError,
                                MailboxSize, OutgoingItem, Target, TargetSession, stamp_import_id)
 from . import crash, davcleanup, db, fill, fillmatch, foldermap, mailbox_size, ordering
 from . import mirror as mm
@@ -175,10 +176,13 @@ FILL_READS = frozenset({"connected", "connect", "close", "ensure", "plan_folders
 
 
 class FillReadOnly:
-    """A target session in a fill missing dry run: only reads reach it (index, find...), a write cannot be called."""
+    """A target session in a fill missing dry run: only reads reach it (index, find...), a write cannot be called,
+    and nothing can be created: the session is told `no_create` (the DAV discovery would otherwise create the
+    default collection of an account without one while planning)."""
 
     def __init__(self, session):
         object.__setattr__(self, "_session", session)
+        session.no_create = True
 
     def __getattr__(self, name: str):
         if name not in FILL_READS:
@@ -187,6 +191,17 @@ class FillReadOnly:
 
     def __setattr__(self, name, value):
         setattr(self._session, name, value)
+
+
+@dataclass
+class _FillCand:
+    """A source item a fill job compares: its keys, its items row, and the resource name a DAV write would use."""
+    item: object
+    entry: object
+    row: dict | None
+    import_id: str
+    name: str | None = None
+    why: str | None = None  # fillmatch.BY_*: present; None: missing
 
 
 class ConnectorJobRunner(JobRunner):
@@ -294,7 +309,7 @@ class ConnectorJobRunner(JobRunner):
         except ConnectorError as e:
             raise JobFailed(str(e)) from e
         composite = self.source  # problems of its DAV part, read below (the mirror wrapper hides them)
-        if self.mode == "mirror":
+        if self.mode in ("mirror", "fill"):
             self.source = mm.ReadOnlySource(self.source)  # nothing but reads can reach the source
         self.report["source"] = {"kind": self.source_kind, "namespace": self.pst_key}
         self.log(f"Route: {self.source_kind} to " + (self.acc["target_kind"] or "the server of the mailbox"))
@@ -370,10 +385,11 @@ class ConnectorJobRunner(JobRunner):
             else:
                 for phase in phases:
                     self._run_phase(phase)
-            if MAIL in phases:
+            if MAIL in phases and self.mode != "fill":  # fill missing changes nothing it did not write now
                 self._repair_flags()
             self.verify_targets(phases)
-            davcleanup.clean(self, phases)  # the collections earlier versions left on a DAV target
+            if self.mode != "fill":  # fill missing never deletes anything on the target
+                davcleanup.clean(self, phases)  # the collections earlier versions left on a DAV target
             if TASKS in phases:
                 self.report[TASKS] = dict(self.progress.get(TASKS) or {})
         finally:
@@ -403,8 +419,11 @@ class ConnectorJobRunner(JobRunner):
     def precheck_targets(self, phases: list[str]) -> None:
         self.set_phase("precheck")
         self._free_bytes = None
+        dry_fill = self._fill_dry()
         for phase in phases:
             session = self.targets[phase].session()
+            if dry_fill:  # reads only, nothing created (a DAV discovery plans without creating)
+                session = FillReadOnly(session)
             try:
                 self._on_session(session, session.ensure)
                 folders = [f for f in self.folders if f.kind == phase]
@@ -422,7 +441,7 @@ class ConnectorJobRunner(JobRunner):
                     self.plans[phase] = self._on_session(session, lambda: session.plan_folders(folders))
                     for note in getattr(session, "notes", None) or []:
                         self.log(f"Target for {phase}: {note}")
-                    if dav:
+                    if dav and not dry_fill:
                         pin_collections(self.account_id, self.pst_key, phase, self.plans[phase])
                 quota = self._on_session(session, session.quota)
                 info = session.info()
@@ -991,6 +1010,12 @@ class ConnectorJobRunner(JobRunner):
         Written with a note (a second form of the object): the note is logged and kept with the item."""
         rest = []
         for r in results:
+            if not r.ok and r.msg.startswith(PRESENT_ON_TARGET):  # fill missing: there already, never written over
+                self._inflight_bytes.pop(r.item_id, None)
+                why = r.msg[len(PRESENT_ON_TARGET):]
+                self.set_item(r.item_id, "skipped", f"{FILL_PRESENT} ({why})"[:2000])
+                self._item_log(f"Item {r.item_id}: {why}", "info")
+                continue
             if not r.ok and r.msg.startswith(NOT_SENT):
                 self._inflight_bytes.pop(r.item_id, None)
                 self.set_item(r.item_id, "error", f"[{r.kind}] {r.msg[len(NOT_SENT):]}")
@@ -1012,6 +1037,11 @@ class ConnectorJobRunner(JobRunner):
             w = f"quota: {free // 2**20} MB free for {need // 2**20} MB to migrate, risk of exceeding"
             self.report["warnings"].append(w)
             self.log(w, "warning")
+
+    def _dav_name(self, phase: str, import_id: str, got) -> str:
+        """The resource name an event, task or contact is written under (its UID, else a digest of its import id)."""
+        digest = hashlib.sha256(import_id.encode("utf-8")).hexdigest()[:32]
+        return got.name or self.targets[phase].resource_name(got.raw, f"{digest}.{DAV_EXT[phase]}")
 
     def _migrate_item(self, f, kind: str, phase: str, key: str, it, plan: dict, pool: TargetPool) -> None:
         fkey = folder_key(f.path)
@@ -1050,8 +1080,7 @@ class ConnectorJobRunner(JobRunner):
             raw, name = stamp_import_id(got.raw, import_id), None
             mark = norm_hash(raw)
         else:
-            digest = hashlib.sha256(import_id.encode("utf-8")).hexdigest()[:32]
-            raw, name = got.raw, got.name or self.targets[phase].resource_name(got.raw, f"{digest}.{DAV_EXT[phase]}")
+            raw, name = got.raw, self._dav_name(phase, import_id, got)
             mark = name  # as on the PST path: the hash column of a DAV item is its resource name
             other = None
             if getattr(self.targets[phase], "names_resources", False):  # the name IS the item there (DAV)
@@ -1103,6 +1132,10 @@ class ConnectorJobRunner(JobRunner):
         state = fill.state_of(self.job)
         return fill.Options.of(state.get("options")), bool(state.get("dry_run", True))
 
+    def _fill_dry(self) -> bool:
+        """A fill missing dry run: nothing may be written anywhere, nor created on the target."""
+        return self.mode == "fill" and self._fill_state()[1]
+
     def _fill_root(self) -> str | None:
         """The folder an apply job of fill missing writes the mail below (None: the folders it maps to)."""
         if self.mode != "fill":
@@ -1118,7 +1151,7 @@ class ConnectorJobRunner(JobRunner):
         after, before = fillmatch.parse_day(opts.after), fillmatch.parse_day(opts.before)
         stats = {p: fill.counters() for p in phases}
         state = {"options": opts.view(), "dry_run": dry, "kinds": stats, "folders": [], "notes": [],
-                 "target_folders": {}, "started_at": time.time()}
+                 "incomplete": [], "target_folders": {}, "started_at": time.time()}
         if opts.into == "recovered" and any(p != MAIL for p in phases):
             state["notes"].append("recovered folder: calendars and contacts go to the collections they map to")
         self.report["fill"] = state
@@ -1139,7 +1172,7 @@ class ConnectorJobRunner(JobRunner):
             for p in phases:  # what an earlier apply left inflight may be on the target already: settled first
                 for f in [f for f in self.folders if f.kind == p]:
                     self._resolve(sessions[p], CARRIED[p], self._rows(CARRIED[p], folder_key(f.path), f.path))
-            indexes = self._fill_index(phases, sessions, opts, state)
+            indexes = self._fill_index(phases, sessions, opts, state, dry)
             self._fill_compare(phases, indexes, opts, after, before, stats, state, dry)
         finally:
             for s in sessions.values():
@@ -1150,11 +1183,19 @@ class ConnectorJobRunner(JobRunner):
             self.log(f"Fill missing {p}: {st['source']} at the source, {st['present']} present on the target, "
                      f"{st['missing']} missing" + (f", {st['filtered']} left out by the dates or filters"
                                                    if st["filtered"] else "")
+                     + (f", {st['skipped']} left out (given up by an earlier run)" if st["skipped"] else "")
                      + (f", {st['unreadable']} unreadable at the source" if st["unreadable"] else "")
                      + (" (present by " + ", ".join(f"{k} {v}" for k, v in sorted(st["by"].items())) + ")"
                         if st["by"] else ""))
             if st["unreadable"]:
                 self.problems.append(f"fill missing: {st['unreadable']} {p} item(s) unreadable at the source")
+        if state["incomplete"]:
+            msg = ("Fill missing: comparison incomplete, these target folders could not be listed and what they hold "
+                   "is not counted: " + ", ".join(f"{x['folder']} ({x['kind']})" for x in state["incomplete"][:10])
+                   + (f" and {len(state['incomplete']) - 10} more" if len(state["incomplete"]) > 10 else "")
+                   + ". Items listed as missing may be there: an apply refuses to run until they can be listed")
+            self.log(msg, "warning")
+            self.problems.append(msg)
         if dry:
             state["finished_at"] = time.time()
             fill.save(self.job_id, state)
@@ -1164,6 +1205,8 @@ class ConnectorJobRunner(JobRunner):
             done = db.q1("SELECT COUNT(*) n FROM items WHERE account_id=? AND pst_key=? AND kind=? AND status IN "
                          "('ok','skipped',?)", (self.account_id, self.pst_key, kind, pol.FILTERED))["n"]
             self.totals[kind] = done + stats[p]["missing"]
+            if hasattr(self.targets[p], "add_only"):  # DAV: a resource already there is never written over
+                self.targets[p].add_only = True
         try:
             for p in phases:
                 if stats[p]["missing"]:
@@ -1174,9 +1217,11 @@ class ConnectorJobRunner(JobRunner):
             fill.save(self.job_id, state)
         return True
 
-    def _fill_index(self, phases: list[str], sessions: dict, opts, state: dict) -> dict:
+    def _fill_index(self, phases: list[str], sessions: dict, opts, state: dict, dry: bool) -> dict:
         """{phase: {target folder or "*": fillmatch.Index}}: every folder of the target (scope mailbox) or the folder
-        each source folder maps to (scope folder, with the mapping of a normal run, never the recovered folder)."""
+        each source folder maps to (scope folder, with the mapping of a normal run, never the recovered folder).
+        A folder that cannot be listed in full fails an apply (its items would be written again); a dry run goes on
+        and says the comparison is incomplete (state["incomplete"])."""
         self.set_phase("index")
         out: dict[str, dict] = {}
         for p in phases:
@@ -1211,9 +1256,13 @@ class ConnectorJobRunner(JobRunner):
                 except ConnectorError as e:
                     if e.kind in (ConnectorError.AUTH, ConnectorError.CONFIG) or e.retryable:
                         raise JobFailed(f"Target ({p}): cannot list '{name}': {e}") from e
-                    msg = f"Target folder '{name}' not listed ({e}): what it holds is not counted"
-                    self.log(msg, "warning")
-                    state["notes"].append(msg)
+                    if not dry:
+                        raise JobFailed(f"Target ({p}): cannot list '{name}' in full ({e}): nothing is written, "
+                                        "since what it holds would be written again. Run a dry run to see which "
+                                        "folders cannot be listed") from e
+                    self.log(f"Target folder '{name}' not listed ({e}): what it holds is not counted, the "
+                             "comparison is incomplete", "warning")
+                    state["incomplete"].append({"kind": p, "folder": name, "error": str(e)[:500]})
                     continue
                 idx.extend(entries)
                 counts[name] = len(entries)
@@ -1224,10 +1273,14 @@ class ConnectorJobRunner(JobRunner):
 
     def _fill_compare(self, phases: list[str], indexes: dict, opts, after, before, stats: dict, state: dict,
                       dry: bool) -> None:
+        """Every source item of a kind is read first, then compared by the ids both sides share (import id,
+        Message-ID, UID, resource name), then the rest by their content: a weak match never takes the target item a
+        source item of the same id stands for."""
         self.set_phase("compare")
         for p in phases:
             kind = CARRIED[p]
             plan = self.plans.get(p) or {}
+            work = []
             for f in [f for f in self.folders if f.kind == p]:
                 self.check()
                 fk = folder_key(f.path)
@@ -1240,31 +1293,50 @@ class ConnectorJobRunner(JobRunner):
                     idx = indexes[p].get(name) or fillmatch.Index(tolerance=opts.tolerance)
                 target = plan[fk].name if fk in plan else None
                 fst = {"kind": p, "folder": fk, "target": target, "source": 0, "present": 0, "missing": 0,
-                       "filtered": 0, "unreadable": 0}
+                       "filtered": 0, "skipped": 0, "unreadable": 0}
                 try:
                     listing = self._on_source(lambda: list(self.source.iter_items(f)))
                 except ConnectorError as e:
                     raise JobFailed(f"Source ({self.source_kind}): {e}") from e
-                self._fill_folder(f, p, kind, fk, listing, idx, target, after, before, stats[p], fst, dry)
+                cands = self._fill_read(f, p, kind, fk, listing, after, before, stats[p], fst)
+                work.append((f, fk, idx, target, fst, cands))
+            for _f, _fk, idx, target, _fst, cands in work:  # by an id both sides share
+                for c in cands:
+                    c.why = self._fill_strong(c, idx, target)
+            for _f, _fk, idx, _target, _fst, cands in work:  # the rest by their content, one to one
+                for c in cands:
+                    if not c.why:
+                        c.why = idx.match_weak(c.entry)
+            for f, fk, _idx, target, fst, cands in work:
+                self._fill_settle(f, p, kind, fk, target, cands, stats[p], fst, dry)
                 state["folders"].append(fst)
                 if len(state["folders"]) % 20 == 0:
                     fill.save(self.job_id, state)
         self.current_folder = None
 
-    def _fill_folder(self, f, p: str, kind: str, fk: str, listing: list, idx, target, after, before, st: dict,
-                     fst: dict, dry: bool) -> None:
+    def _fill_comparable(self, r: dict | None) -> bool:
+        """An item with this row is compared with the target: no row, one to write still, one written already (it
+        may be gone from the target since), one found present or filtered out by an earlier fill run (the target and
+        the dates may have changed). Not: a row an earlier run gave up (a crash of the native library, refused for
+        its size, not migrated with its folder...), counted apart."""
+        if r is None or r["status"] in ("ok", pol.FILTERED):
+            return True
+        if r["status"] == "skipped" and (r.get("error") or "").startswith(FILL_PRESENT):
+            return True
+        return self.wants(r)
+
+    def _fill_read(self, f, p: str, kind: str, fk: str, listing: list, after, before, st: dict,
+                   fst: dict) -> list["_FillCand"]:
+        """The items of a source folder to compare, with their keys (header fields, or the item read)."""
         rows = self._rows(kind, fk, f.path)
         todo = []
         for it in listing:
             st["source"] += 1
             fst["source"] += 1
             r = rows.get(it.key)
-            if r is not None and r["status"] == "ok":  # written by mccb already (an earlier apply, a migration)
-                self._fill_present(st, fst, fillmatch.BY_MIGRATED)
-                continue
-            if r is not None and not self.wants(r):  # a crash of the native library, refused for its size...
-                st["unreadable"] += 1
-                fst["unreadable"] += 1
+            if not self._fill_comparable(r):  # given up by an earlier run: not a source problem, not compared
+                st["skipped"] += 1
+                fst["skipped"] += 1
                 continue
             if kind != "contact":
                 ts = it.date.timestamp() if it.date is not None else None
@@ -1288,41 +1360,66 @@ class ConnectorJobRunner(JobRunner):
                 if got is None:
                     break  # this source cannot: each item is read with fetch()
                 heads.update(got)
-        missing_rows = []
+        names = p != MAIL and getattr(self.targets[p], "names_resources", False)
+        out = []
         for it in todo:
             self.check()
             import_id = import_id_of(self.pst_key, it.key)
-            raw = heads.get(it.key)
+            raw, name = heads.get(it.key), None
             if raw is None:
-                raw = self._fill_fetch(f, kind, fk, it, import_id)
+                got = self._fill_fetch(f, kind, fk, it, import_id)
+                raw = got.raw if got is not None else None
+                if raw is not None and names:
+                    name = self._dav_name(p, import_id, got)
             entry = fillmatch.entry_from_item(fk, p, raw) if raw is not None else None
             if entry is None:
                 st["unreadable"] += 1
                 fst["unreadable"] += 1
                 continue
-            why = fillmatch.BY_IMPORT_ID if import_id in idx.import_ids else idx.match(entry)
-            if why:
-                self._fill_present(st, fst, why)
-                r = rows.get(it.key)
-                if not dry and r is not None and r["status"] in ("pending", "inflight", "error"):
-                    # left unfinished by an earlier run, on the target meanwhile: never written again
-                    self.set_item(r["id"], "skipped", f"{FILL_PRESENT} ({why})")
-                continue
-            st["missing"] += 1
-            fst["missing"] += 1
-            when = entry.date if entry.date is not None else (it.date.timestamp() if it.date is not None else None)
-            missing_rows.append((self.job_id, p, fk, target, it.key, when, entry.sender, entry.label))
-            if not dry:
-                ts = it.date.timestamp() if it.date is not None else None
-                self._mirror_entries.setdefault((kind, fk), []).append(
-                    (-ts if ts is not None else ordering.NO_DATE, it.key, self._folder_index(f), it))
-            if len(missing_rows) >= 500:
-                self._fill_record(missing_rows)
-        self._fill_record(missing_rows)
+            out.append(_FillCand(it, entry, rows.get(it.key), import_id, name))
         if self.source.native_code:
             self._mark()
+        return out
 
-    def _fill_fetch(self, f, kind: str, fk: str, it, import_id: str) -> bytes | None:
+    @staticmethod
+    def _fill_strong(c: "_FillCand", idx, target: str | None) -> str | None:
+        if idx.has_import_id(c.import_id):  # written by mccb (an earlier apply, a migration) and still there
+            return fillmatch.BY_MIGRATED if c.row is not None and c.row["status"] == "ok" else fillmatch.BY_IMPORT_ID
+        why = idx.match_strong(c.entry)
+        if why:
+            return why
+        if c.name and idx.has_name(target, c.name):  # a PUT of its name would land on that resource
+            return fillmatch.BY_RESOURCE
+        return None
+
+    def _fill_settle(self, f, p: str, kind: str, fk: str, target: str | None, cands: list, st: dict, fst: dict,
+                     dry: bool) -> None:
+        """Counts and records the outcome of the comparison of a folder; an apply queues the missing items."""
+        out = []
+        for c in cands:
+            it, entry, r = c.item, c.entry, c.row
+            when = entry.date if entry.date is not None else (it.date.timestamp() if it.date is not None else None)
+            if c.why:
+                self._fill_present(st, fst, c.why)
+                if c.why in fillmatch.WEAK:  # no id both sides share: listed, for a check by eye
+                    out.append((self.job_id, p, fk, target, it.key, when, entry.sender, entry.label,
+                                fill.WEAK_STATUS[c.why]))
+                if not dry and r is not None and r["status"] in ("pending", "inflight", "error"):
+                    # left unfinished by an earlier run, on the target meanwhile: never written again
+                    self.set_item(r["id"], "skipped", f"{FILL_PRESENT} ({c.why})")
+            else:
+                st["missing"] += 1
+                fst["missing"] += 1
+                out.append((self.job_id, p, fk, target, it.key, when, entry.sender, entry.label, "missing"))
+                if not dry:  # written by the normal pipeline (an existing row of the item is reused)
+                    ts = it.date.timestamp() if it.date is not None else None
+                    self._mirror_entries.setdefault((kind, fk), []).append(
+                        (-ts if ts is not None else ordering.NO_DATE, it.key, self._folder_index(f), it))
+            if len(out) >= 500:
+                self._fill_record(out)
+        self._fill_record(out)
+
+    def _fill_fetch(self, f, kind: str, fk: str, it, import_id: str):
         """The item read at the source to get its keys (a source without header_fields, an event, a contact)."""
         if self.source.native_code:
             self._mark(kind, fk, it.index, it.key)  # a crash marks this item, the resume goes on after it
@@ -1341,7 +1438,7 @@ class ConnectorJobRunner(JobRunner):
                     raise JobFailed(f"Source ({self.source_kind}) unavailable: {err}") from e
             return None
         self.source_errors = 0
-        return got.raw if got is not None else None
+        return got
 
     @staticmethod
     def _fill_present(st: dict, fst: dict, why: str) -> None:
@@ -1353,9 +1450,15 @@ class ConnectorJobRunner(JobRunner):
         if not rows:
             return
         with db.tx() as c:
-            c.executemany("INSERT INTO fill_missing(job_id, kind, folder, target, item_key, date, sender, subject) "
-                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            c.executemany("INSERT INTO fill_missing(job_id, kind, folder, target, item_key, date, sender, subject, "
+                          "status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         rows.clear()
+
+    def count_errors(self) -> int:
+        if self.mode != "fill":
+            return super().count_errors()
+        # fill missing: only the items this job failed to write, not the errors earlier runs left on the mailbox
+        return db.q1("SELECT COUNT(*) n FROM fill_missing WHERE job_id=? AND status='error'", (self.job_id,))["n"]
 
     def count_unfinished(self) -> int:
         if self.mode != "fill":
@@ -1365,18 +1468,22 @@ class ConnectorJobRunner(JobRunner):
                      (self.job_id,))["n"]
 
     def _fill_outcome(self, phases: list[str], stats: dict) -> None:
-        """After an apply: what became of each missing item (written, error...), from the items table."""
+        """After an apply: what became of each missing item (written, error, skipped: found on the target when
+        written), from the items table. The rows of the weak matches are left as they are."""
+        weak = tuple(fill.WEAK_STATUS.values())
         for p in phases:
             kind = CARRIED[p]
             sub = ("FROM items i WHERE i.account_id=? AND i.pst_key=? AND i.kind=? "
                    "AND i.item_key=fill_missing.item_key")
             db.ex(f"UPDATE fill_missing SET status=COALESCE((SELECT CASE i.status WHEN 'ok' THEN 'written' ELSE "
-                  f"i.status END {sub}), status), error=(SELECT i.error {sub}) WHERE job_id=? AND kind=?",
-                  (self.account_id, self.pst_key, kind, self.account_id, self.pst_key, kind, self.job_id, p))
+                  f"i.status END {sub}), status), error=(SELECT i.error {sub}) WHERE job_id=? AND kind=? "
+                  f"AND status NOT IN ({','.join('?' * len(weak))})",
+                  (self.account_id, self.pst_key, kind, self.account_id, self.pst_key, kind, self.job_id, p, *weak))
             c = {r["status"]: r["n"] for r in db.q("SELECT status, COUNT(*) n FROM fill_missing WHERE job_id=? AND "
                                                    "kind=? GROUP BY status", (self.job_id, p))}
             stats[p]["written"] = c.get("written", 0)
             stats[p]["errors"] = c.get("error", 0)
+            stats[p]["present_at_write"] = c.get("skipped", 0)
 
     # ------------------------------------------------------------ mirror (docs/planning.md "Mirror")
     def _run_mirror(self, phases: list[str]) -> None:

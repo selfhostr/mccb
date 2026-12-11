@@ -71,6 +71,8 @@ class MemoryStore:
         self.folders: set[str] = set()
         self.lose_response: set[str] = set()
         self.on_put = None
+        self.index_errors: dict[str, ConnectorError] = {}  # folder -> error its index() raises (fill missing)
+        self.sessions: list = []  # every session made, in order
 
     def copies(self) -> Counter:
         with self.lock:
@@ -131,6 +133,9 @@ class MemorySession(TargetSession):
 
     def index(self, folder, kind):
         from app.server.fillmatch import entry_from_header
+        err = self.store.index_errors.get(folder)
+        if err is not None:
+            raise err
         with self.store.lock:
             self.store.indexed = getattr(self.store, "indexed", 0) + 1
             return [entry_from_header(folder, i[2]) for i in self.store.items if i[0] == folder]
@@ -150,7 +155,9 @@ class MemoryTarget(Target):
         self.store = TARGETS[config["name"]]
 
     def session(self):
-        return MemorySession(self.store)
+        s = MemorySession(self.store)
+        self.store.sessions.append(s)
+        return s
 
 
 def register() -> None:

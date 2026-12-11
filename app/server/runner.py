@@ -893,7 +893,7 @@ class JobRunner:
             self._finish("failed", f"{type(e).__name__}: {e}")
             return
         self.recompute_progress()
-        n_err = sum(p["errors"] for p in self.progress.values())
+        n_err = self.count_errors()
         verify_ko = bool(self.report["verify"].get("problems"))
         n_unfinished = self.count_unfinished()
         err = None
@@ -1020,6 +1020,10 @@ class JobRunner:
             self._item_log(f"Not sent, over the limit of the target ({size // 1024} KB): {subject}", "error")
             return True
         return False
+
+    def count_errors(self) -> int:
+        """Item errors that make the job end with errors: those of the mailbox (its progress)."""
+        return sum(p["errors"] for p in self.progress.values())
 
     def count_unfinished(self) -> int:
         """Items of active phases left `pending`/`inflight`: the job cannot be "finished"."""

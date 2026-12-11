@@ -79,7 +79,8 @@ class Options:
 
 # ------------------------------------------------------------------ read-only wrappers
 class ReadOnlySource:
-    """The source as the mirror sees it: READ_ONLY_SOURCE_METHODS and nothing else (AttributeError otherwise)."""
+    """The source as the mirror and fill missing see it: READ_ONLY_SOURCE_METHODS and nothing else (AttributeError
+    otherwise)."""
 
     def __init__(self, source):
         object.__setattr__(self, "_src", source)
@@ -87,10 +88,10 @@ class ReadOnlySource:
     def __getattr__(self, name: str):
         if name in READ_ONLY_SOURCE_METHODS or name == "native_code":
             return getattr(self._src, name)
-        raise AttributeError(f"the mirror only reads the source: '{name}' is not allowed")
+        raise AttributeError(f"this job only reads the source: '{name}' is not allowed")
 
     def __setattr__(self, name, value):
-        raise AttributeError("the mirror only reads the source")
+        raise AttributeError("this job only reads the source")
 
 
 TARGET_READS = frozenset({"connected", "connect", "close", "ensure", "inventory", "delete_mode", "info", "has_folder"})
