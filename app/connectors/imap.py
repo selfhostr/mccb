@@ -646,9 +646,23 @@ class ImapSession(TargetSession):
 
     # ---- fill missing: every message of every folder, header fields only (EXAMINE, BODY.PEEK)
     def index_folders(self, kind: str) -> list[str]:
+        """The account's own folders: those of the personal namespace (NAMESPACE), never the other users' or the
+        shared ones (what they hold is not this mailbox's)."""
         with _guard():
+            personal, other, shared = namespaces(self.conn)
+            foreign = [p for p in (*other, *shared) if p]
+            mine = [p for p in personal if p]
+
+            def own(name: str) -> bool:
+                if any(name.startswith(p) or name == p.rstrip("/.") for p in foreign):
+                    return False
+                if mine and name.upper() != "INBOX" and not any(name.startswith(p) or name == p.rstrip("/.")
+                                                                 for p in mine):
+                    return False
+                return True
+
             self._listed = [b.name for b in self.conn.list()
-                            if not {f.lower() for f in b.flags} & {"\\noselect", "\\nonexistent"}]
+                            if not {f.lower() for f in b.flags} & {"\\noselect", "\\nonexistent"} and own(b.name)]
         return list(self._listed)
 
     def index(self, folder: str, kind: str) -> list[IndexEntry]:
