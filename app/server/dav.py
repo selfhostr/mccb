@@ -308,10 +308,15 @@ class DavClient:
             return None, home
         return self._create_collection(kind, home, component), home
 
-    def _create_collection(self, kind: str, home: str, component: str = "VEVENT") -> str:
+    @staticmethod
+    def default_collection_url(kind: str, home: str, component: str = "VEVENT") -> str:
+        """Where _create_collection creates the default collection of an account without one (nothing is created)."""
         # distinct slugs: CalDAV and CardDAV often share the same home (Radicale...), and a calendar may refuse tasks
         slug = "-contacts/" if kind != "caldav" else "-tasks/" if component == "VTODO" else "-agenda/"
-        return self._mkcol(kind, home + IMPORT_NAME + slug, component)
+        return home + IMPORT_NAME + slug
+
+    def _create_collection(self, kind: str, home: str, component: str = "VEVENT") -> str:
+        return self._mkcol(kind, self.default_collection_url(kind, home, component), component)
 
     def _mkcol_body(self, method: str, kind: str, component: str, display: str) -> bytes:
         if method == "MKCALENDAR":

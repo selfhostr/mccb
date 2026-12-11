@@ -154,6 +154,16 @@ class FakeSmarterMail:
                 return httpx.Response(201)
             if req.method == "REPORT":
                 col = self.cols.get(path)
+                if col is not None and b"multiget" in req.content:  # calendar-multiget / addressbook-multiget
+                    tag = "c:calendar-data" if col["kind"] == "cal" else "a:address-data"
+                    rows = []
+                    for h in re.findall(rb"<(?:\w+:)?href>([^<]*)</", req.content):
+                        n = unquote(h.decode()).rsplit("/", 1)[-1]
+                        if n in col["items"]:
+                            body = col["items"][n].decode().replace("&", "&amp;").replace("<", "&lt;")
+                            rows.append(self._row(path + n, f'<d:getetag>"{hash(col["items"][n])}"</d:getetag>'
+                                                            f"<{tag}>{body}</{tag}>"))
+                    return self._ms(rows)
                 m = re.search(rb"text-match[^>]*>([^<]*)<", req.content)
                 if col is None or m is None:
                     return httpx.Response(400)

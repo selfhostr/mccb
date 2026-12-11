@@ -15,7 +15,7 @@ from urllib.parse import unquote
 from ..server.dav import DavClient, DavError, DavIncomplete, decode_object
 from . import davfix, registry
 from .base import (CALENDAR, CAP_DELETE, CAP_FOLDERS, CAP_INDEX, CAP_INVENTORY, CAP_MIRROR, CAP_READBACK, CAP_UPDATE,
-                   CONTACTS, DELETE_HARD, NOT_SENT, TASKS, ConnectorError, FetchedItem, FolderPlan, Listing, OutgoingItem,
+                   CONTACTS, DELETE_HARD, NOT_SENT, PRESENT_ON_TARGET, TASKS, ConnectorError, FetchedItem, FolderPlan, Listing, OutgoingItem,
                    RemoteItem, Source, SourceFolder, SourceItem, Target, TargetSession)
 from .imap import folder_hash
 
@@ -73,14 +73,18 @@ class DavSession(TargetSession):
         return self.client  # type: ignore[return-value]
 
     def _discovery(self) -> tuple[str, str | None]:
-        """(default collection, created when there is none; home of the collections, None when unknown)."""
+        """(default collection, created when there is none; home of the collections, None when unknown). With
+        `no_create` (a fill missing dry run) nothing is created: an account without one gets the URL the default
+        collection would be created at."""
         cfg = self.config
         c = self._c()
         try:
             coll, home = c._discover(self.dav_kind, cfg.get("url") or None, cfg.get("email") or cfg.get("login") or "",
-                                     cfg.get("discovery_host") or "", True, self.component)
+                                     cfg.get("discovery_host") or "", not self.no_create, self.component)
         except DavError as e:
             raise convert(e) from e
+        if coll is None and self.no_create and home is not None:
+            coll = c.default_collection_url(self.dav_kind, home, self.component)
         if coll is None:
             raise ConnectorError(f"no {self.dav_kind} collection found", ConnectorError.REJECTED)
         return coll, home
@@ -215,6 +219,13 @@ class DavSession(TargetSession):
             return ConnectorError(str(e), ConnectorError.FOLDER_MISSING)
         return convert(e)
 
+    def _present(self, name: str, why: str) -> ConnectorError:
+        """An add-only session (fill missing) found a resource of this name in the collection: never written over."""
+        err = ConnectorError(f"{PRESENT_ON_TARGET}present (resource name exists): '{name}' is already in this "
+                             f"collection ({why}), not written over", ConnectorError.REJECTED)
+        err.explained = True  # type: ignore[attr-defined]  # not the collection's fault: no breaker
+        return err
+
     def _write(self, folder: str, name: str, text: str) -> None:
         c = self._c()
         mark = ""
@@ -223,6 +234,8 @@ class DavSession(TargetSession):
         except DavError as e:
             if e.status != 412:
                 raise
+            if self.add_only:  # fill missing: what is there is someone's, never overwritten
+                raise self._present(name, "HTTP 412 to If-None-Match") from e
             mine = self._written.get((folder, name))
             mark = "" if mine and not mine.startswith("!") else "!"  # written by this very session: still ours
             old = c.etag_of(folder, name)
@@ -250,16 +263,22 @@ class DavSession(TargetSession):
             state = c.state_of(folder, name)
         except DavError as e:
             raise ConnectorError(f"{first} (then PROPFIND of the item -> {e})", ConnectorError.TRANSIENT) from e
+        if state is not None and self.add_only:  # fill missing: a resource of this name is there, never overwritten
+            raise self._present(name, "HTTP 500 to If-None-Match, and the resource exists")
         mine = self._written.get((folder, name))
         mark = "!" if state is not None and not (mine and not mine.startswith("!")) else ""
 
         def attempt(body: str) -> bool:
             try:
-                if state is None:
+                if self.add_only:  # fill missing: only where no resource of this name is, whatever the answer
+                    c.put(folder, name, body, self.dav_kind, if_none_match=True)
+                elif state is None:
                     c.put(folder, name, body, self.dav_kind)
                 else:
                     c.put(folder, name, body, self.dav_kind, if_match=state or None)
             except DavError as e:
+                if e.status == 412 and self.add_only:
+                    raise self._present(name, "HTTP 412 to If-None-Match") from e
                 if e.status != 500:
                     raise self._converted(e) from e
                 return False
@@ -495,10 +514,15 @@ class DavSession(TargetSession):
         return out
 
     def index(self, folder: str, kind: str) -> list:
+        """Every object of the collection, by calendar-multiget / addressbook-multiget. Anything short of every object
+        read raises (REJECTED, a fill job never writes into a collection it could not read in full): a listing the
+        server says is incomplete (507...), an object the multiget does not give back (an error status, no data) and
+        an event or a card that cannot be parsed. A collection that does not exist answers []. Each entry carries
+        its resource name (`resource`, case folded): a PUT of that name would land on it."""
         from ..server import fillmatch
         c = self._c()
         try:
-            hrefs = sorted(c.etags(folder))
+            hrefs = sorted(c.etags(folder, strict=True))
             got: dict[str, tuple[str, str]] = {}
             for i in range(0, len(hrefs), self.INDEX_BATCH):
                 got.update(c.multiget(self.dav_kind, folder, hrefs[i:i + self.INDEX_BATCH]))
@@ -506,15 +530,29 @@ class DavSession(TargetSession):
             if e.status == 404:
                 return []
             raise convert(e) from e
+        by_key = {href_key(h): v for h, v in got.items()}
+        unread = [h for h in hrefs if href_key(h) not in by_key]
+        if unread:
+            raise ConnectorError(f"{len(unread)} object(s) of {folder} not given back by the server (first: "
+                                 f"{resource_of(unread[0])}): what this collection holds is not known in full",
+                                 ConnectorError.REJECTED)
         want = CONTACTS if self.dav_kind == "carddav" else CALENDAR
         out = []
-        for _href, (_etag, data) in sorted(got.items()):
+        bad = []
+        for href in hrefs:
+            _etag, data = by_key[href_key(href)]
             raw = (data or "").encode("utf-8")
             if want == CALENDAR and b"BEGIN:VEVENT" not in raw.upper():
-                continue  # a task in a calendar that holds both
+                continue  # a task (or a journal) in a calendar that holds both
             entry = fillmatch.entry_from_object(folder, want, raw)
-            if entry is not None:
-                out.append(entry)
+            if entry is None:
+                bad.append(resource_of(href))
+                continue
+            entry.resource = resource_of(href).casefold()
+            out.append(entry)
+        if bad:
+            raise ConnectorError(f"{len(bad)} object(s) of {folder} cannot be read (first: {bad[0]}): what this "
+                                 "collection holds is not known in full", ConnectorError.REJECTED)
         return out
 
     # ---- collections an earlier run left behind (app/server/davcleanup.py)
@@ -700,6 +738,18 @@ def norm_name(label: str) -> str:
     return " ".join(unicodedata.normalize("NFC", label or "").split()).casefold()
 
 
+def resource_of(href: str) -> str:
+    """The resource name of an object's href (its last segment, decoded)."""
+    from urllib.parse import urlparse
+    return unquote((urlparse(href).path or href).rstrip("/").rsplit("/", 1)[-1])
+
+
+def href_key(href: str) -> str:
+    """An object's href as compared: the path, decoded, case folded (servers encode and case it their own way)."""
+    from urllib.parse import urlparse
+    return unquote(urlparse(href).path or href).rstrip("/").casefold()
+
+
 def url_key(url: str) -> str:
     """A collection URL as compared: the servers do not all encode the same characters."""
     return unquote(url if url.endswith("/") else url + "/")
@@ -820,6 +870,7 @@ class DavTarget(Target):
     capabilities = frozenset({CAP_READBACK, CAP_INVENTORY, CAP_DELETE, CAP_UPDATE, CAP_INDEX})
     names_resources = True  # an item IS its resource name: two items of one name are one resource
     keep_versions = False   # set by a mirror job: every write's etag is read when the PUT does not give it
+    add_only = False        # set by a fill missing apply: a resource already there is never written over
     dav_kind = "caldav"
     component = "VEVENT"
 
@@ -838,6 +889,7 @@ class DavTarget(Target):
         session = DavSession(self.dav_kind, self.config, self.secrets, self.component, self.labels, self.listed,
                              self.breaker)
         session.keep_versions = self.keep_versions
+        session.add_only = self.add_only
         return session
 
     def for_item(self, item: str) -> "DavTarget":

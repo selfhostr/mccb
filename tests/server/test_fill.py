@@ -58,37 +58,55 @@ def test_date_tolerance_and_time_zones():
 
 
 def test_header_encodings_are_compared_decoded():
-    target = fm.mail_entry("INBOX", "<m1@example.com>", datetime(2024, 3, 1, 12, tzinfo=UTC), "alice@example.com",
-                           "Réunion   de  lundi")  # as Graph gives it: decoded, its own spacing
-    idx = fm.Index()
-    idx.add(target)
+    def idx():
+        out = fm.Index()
+        out.add(fm.mail_entry("INBOX", "<m1@example.com>", datetime(2024, 3, 1, 12, tzinfo=UTC), "alice@example.com",
+                              "Réunion   de  lundi"))  # as Graph gives it: decoded, its own spacing
+        return out
     src = fm.entry_from_header("x", mail(None, subject="=?utf-8?q?R=C3=A9union_de?=\r\n lundi",
                                          sender="=?iso-8859-1?q?Alice_D=E9?= <ALICE@EXAMPLE.COM>"))
     assert src.subject == "réunion de lundi" and src.sender == "alice@example.com"
-    assert idx.match(src) == fm.BY_HEADERS
+    assert idx().match(src) == fm.BY_HEADERS
     raw8 = "Date: Fri, 01 Mar 2024 12:00:00 +0000\r\nFrom: alice@example.com\r\nSubject: Réunion de lundi\r\n\r\n"
-    assert idx.match(fm.entry_from_header("x", raw8.encode("utf-8"))) == fm.BY_HEADERS  # 8-bit header
-    assert idx.match(fm.entry_from_header("x", raw8.encode("latin-1"))) == fm.BY_HEADERS
+    assert idx().match(fm.entry_from_header("x", raw8.encode("utf-8"))) == fm.BY_HEADERS  # 8-bit header
+    assert idx().match(fm.entry_from_header("x", raw8.encode("latin-1"))) == fm.BY_HEADERS
 
 
 def test_duplicated_message_ids_are_told_apart():
-    """Some mailers reuse a Message-ID: the same id with another subject months apart is another message."""
+    """Some mailers reuse a Message-ID: the same id with another subject, or months apart, is another message."""
     idx = index_of(mail("<dup@example.com>", subject="Invoice March"))
     same = fm.entry_from_header("x", mail("<dup@example.com>", subject="Invoice March"))
     other = fm.entry_from_header("x", mail("<dup@example.com>", date="Mon, 01 Jul 2024 08:00:00 +0000",
                                            subject="Invoice July"))
     assert idx.match(same) == fm.BY_MESSAGE_ID
     assert idx.match(other) is None
-    # the same message with a subject a server rewrote a little, the same day: still the same message
+    # the same id and subject months apart: not the same message either (the date must be close)
+    later = fm.entry_from_header("x", mail("<dup@example.com>", date="Mon, 01 Jul 2024 08:00:00 +0000",
+                                           subject="Invoice March"))
+    assert idx.match(later) is None
+    # another subject the same day: the id alone does not make it the same message
     tagged = fm.entry_from_header("x", mail("<dup@example.com>", date="Fri, 01 Mar 2024 12:00:30 +0000",
                                             subject="[EXT] Invoice March"))
-    assert idx.match(tagged) == fm.BY_MESSAGE_ID
+    assert idx.match(tagged) is None
+    # one side without a subject: the id and the date decide
+    bare = index_of(mail("<bare@example.com>", subject=""))
+    assert bare.match(fm.entry_from_header("x", mail("<bare@example.com>", date="Fri, 01 Mar 2024 18:00:00 +0000",
+                                                     subject="Hello"))) == fm.BY_MESSAGE_ID
 
 
-def test_message_id_not_found_falls_back_to_the_headers():
-    """A target that gave the message a Message-ID of its own still has it."""
+def test_message_id_without_a_date_needs_the_same_subject():
+    idx = index_of(mail("<nd@example.com>", date=None, subject="Hello"))
+    assert idx.match(fm.entry_from_header("x", mail("<nd@example.com>", subject="Hello"))) == fm.BY_MESSAGE_ID
+    idx = index_of(mail("<nd@example.com>", date=None, subject=""))
+    assert idx.match(fm.entry_from_header("x", mail("<nd@example.com>", subject="Hello"))) is None
+
+
+def test_another_message_id_on_the_target_is_another_message():
+    """The headers fallback never takes a target message whose own Message-ID differs from the source's."""
     idx = index_of(mail("<new-id@target.example.com>"))
-    assert idx.match(fm.entry_from_header("x", mail("<orig@example.com>"))) == fm.BY_HEADERS
+    assert idx.match(fm.entry_from_header("x", mail("<orig@example.com>"))) is None
+    # without a Message-ID on one side, the headers decide (weaker, reported as such)
+    assert idx.match(fm.entry_from_header("x", mail(None))) == fm.BY_HEADERS
 
 
 def test_generated_message_ids_count_as_none():
@@ -130,6 +148,8 @@ def test_calendar_by_uid_else_summary_and_start():
     idx = fm.Index()
     idx.add(fm.entry_from_object("cal", CALENDAR, ics()))
     assert idx.match(fm.entry_from_object("x", CALENDAR, ics(summary="Renamed"))) == fm.BY_UID
+    idx = fm.Index()  # the entry above answers for the event of its UID: a fresh index for the content rule
+    idx.add(fm.entry_from_object("cal", CALENDAR, ics()))
     # another UID (a tool made new ones), the same instant written in UTC
     utc = fm.entry_from_object("x", CALENDAR, ics(uid="other", start=":20240305T090000Z", end=":20240305T100000Z",
                                                   summary="team"))
@@ -154,6 +174,8 @@ def test_contacts_by_uid_else_name_and_addresses():
     idx = fm.Index()
     idx.add(fm.entry_from_object("ab", CONTACTS, vcf()))
     assert idx.match(fm.entry_from_object("x", CONTACTS, vcf(fn="Renamed"))) == fm.BY_UID
+    idx = fm.Index()
+    idx.add(fm.entry_from_object("ab", CONTACTS, vcf()))
     assert idx.match(fm.entry_from_object("x", CONTACTS, vcf(uid="c9", emails=("ALICE@example.com",)))) == fm.BY_CONTENT
     assert idx.match(fm.entry_from_object("x", CONTACTS, vcf(uid="c9", emails=("a2@example.com",)))) is None
     graph = fm.contact_entry("ab", None, "Bob", ["Bob@Example.com", "b2@example.com"])
@@ -237,21 +259,28 @@ def test_dry_run_lists_the_missing_items_and_writes_nothing(client, mem):
     assert job["status"] == "done", log_of(client, jid)
     assert job["mode"] == "fill" and job["fill"]["dry_run"] is True
     m = job["fill"]["kinds"]["mail"]
-    # INBOX 4, 5 and Projects 1 are missing; INBOX 2 moved to Archive is present
-    assert (m["source"], m["present"], m["missing"]) == (9, 6, 3), job["fill"]
-    assert m["by"] == {"message_id": 4, "headers": 2}
+    # INBOX 3 (another Message-ID on the target), 4, 5 and Projects 1 are missing; INBOX 2 moved to Archive is present
+    assert (m["source"], m["present"], m["missing"]) == (9, 5, 4), job["fill"]
+    assert m["by"] == {"message_id": 4, "headers": 1}
     assert snapshot(store) == before and calls == []
-    got = client.get(f"/api/jobs/{jid}/missing").json()
-    assert got["total"] == 3
-    assert sorted(x["subject"] for x in got["items"]) == ["INBOX 4", "INBOX 5", "Projects 1"]
-    assert {x["status"] for x in got["items"]} == {"missing"}
+    got = client.get(f"/api/jobs/{jid}/missing?status=missing").json()
+    assert got["total"] == 4 and got["incomplete"] == []
+    assert sorted(x["subject"] for x in got["items"]) == ["INBOX 3", "INBOX 4", "INBOX 5", "Projects 1"]
     assert all(x["sender"] == "alice@example.com" and x["date"] for x in got["items"])
+    # the one found by its headers only is listed too, with its own status
+    weak = client.get(f"/api/jobs/{jid}/missing?status=present_by_headers").json()["items"]
+    assert [x["subject"] for x in weak] == ["Projects 2"]
+    assert client.get(f"/api/jobs/{jid}/missing").json()["total"] == 5
+    assert client.get(f"/api/jobs/{jid}/missing?weak=false").json()["total"] == 4
+    assert [x["status"] for x in client.get(f"/api/jobs/{jid}/missing?weak=true").json()["items"]] == [
+        "present_by_headers"]
     csv = client.get(f"/api/jobs/{jid}/missing.csv")
     assert csv.status_code == 200 and csv.headers["content-type"].startswith("text/csv")
     lines = csv.content.decode("utf-8-sig").splitlines()
-    assert lines[0].startswith("kind,folder,target_folder,date_utc,from,subject") and len(lines) == 4
+    assert lines[0].startswith("kind,folder,target_folder,date_utc,from,subject") and len(lines) == 6
+    assert sum(",present_by_headers," in x for x in lines) == 1
     folders = {f["folder"]: f for f in job["fill"]["folders"]}
-    assert (folders["INBOX"]["missing"], folders["Projects"]["missing"]) == (2, 1)
+    assert (folders["INBOX"]["missing"], folders["Projects"]["missing"]) == (3, 1)
     assert "dry run" in log_of(client, jid)
 
 
@@ -265,21 +294,21 @@ def test_apply_writes_only_the_missing_items_then_a_rerun_writes_nothing(client,
     jid = r.json()["id"]
     job = run_job(client, jid)
     assert job["status"] == "done", log_of(client, jid)
-    assert job["fill"]["dry_run"] is False and job["fill"]["kinds"]["mail"]["written"] == 3
+    assert job["fill"]["dry_run"] is False and job["fill"]["kinds"]["mail"]["written"] == 4
     assert snapshot(store)[:len(foreign)] == foreign  # nothing of the target changed
     added = store.items[len(foreign):]
     assert sorted((f, raw.split(b"Subject: ")[1].split(b"\r\n")[0].decode()) for f, _i, raw, _fl, _d in added) == [
-        ("INBOX", "INBOX 4"), ("INBOX", "INBOX 5"), ("Projects", "Projects 1")]
+        ("INBOX", "INBOX 3"), ("INBOX", "INBOX 4"), ("INBOX", "INBOX 5"), ("Projects", "Projects 1")]
     assert all(i.startswith("<src-") for _f, i, _r, _fl, _d in added)
     items = client.get(f"/api/jobs/{jid}/missing").json()["items"]
-    assert {x["status"] for x in items} == {"written"}
+    assert sorted(x["status"] for x in items) == ["present_by_headers"] + ["written"] * 4
     # a rerun (retry of the job, or a new apply): compared again, nothing written twice
     r = client.post(f"/api/jobs/{jid}/retry")
     assert r.status_code == 200 and r.json()["mode"] == "fill"
     job = run_job(client, jid)
     assert job["status"] == "done"
-    assert job["fill"]["kinds"]["mail"]["missing"] == 0 and job["fill"]["kinds"]["mail"]["by"]["migrated"] == 3
-    assert len(store.items) == len(foreign) + 3 and max(store.copies().values()) == 1
+    assert job["fill"]["kinds"]["mail"]["missing"] == 0 and job["fill"]["kinds"]["mail"]["by"]["migrated"] == 4
+    assert len(store.items) == len(foreign) + 4 and max(store.copies().values()) == 1
 
 
 def test_apply_into_a_separate_folder_keeps_the_tree(client, mem):
@@ -293,14 +322,14 @@ def test_apply_into_a_separate_folder_keeps_the_tree(client, mem):
     second = fill_run(client, aid, dry_run=False, into="recovered", recovered_folder="Recovered items 2026-12-12")
     job = run_job(client, second)
     assert job["fill"]["kinds"]["mail"]["missing"] == 0
-    assert sum(1 for _f, i, *_ in store.items if i) == 3
+    assert sum(1 for _f, i, *_ in store.items if i) == 4
 
 
 def test_scope_folder_counts_a_moved_mail_as_missing(client, mem):
     aid, box, store = fill_route(client)
     jid = fill_run(client, aid, scope="folder")
     job = run_job(client, jid)
-    assert job["fill"]["kinds"]["mail"]["missing"] == 4  # INBOX 2 is in Archive, not in INBOX
+    assert job["fill"]["kinds"]["mail"]["missing"] == 5  # INBOX 2 is in Archive, not in INBOX
     assert job["fill"]["options"]["scope"] == "folder"
 
 
@@ -359,5 +388,5 @@ def test_source_errors_are_counted_not_guessed(client, mem):
     jid = fill_run(client, aid)
     job = run_job(client, jid)
     k = job["fill"]["kinds"]["mail"]
-    assert k["unreadable"] == 1 and k["missing"] == 2
+    assert k["unreadable"] == 1 and k["missing"] == 3
     assert job["status"] == "done_with_errors"
