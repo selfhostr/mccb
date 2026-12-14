@@ -17,7 +17,7 @@ from app.engine import (BuiltMessage, DavObject, ItemError, PstError, PstFile, c
 from app.engine import mapi
 from app.engine.mapi import PropBag
 
-from .conftest import FIXTURES, ROOT
+from .conftest import FIXTURES, ROOT, fixture_file
 
 
 def _source_attachments(item):
@@ -165,7 +165,7 @@ def test_dav_objects_valid(pst_path):
 
 
 def test_recurring_and_contacts_content():
-    with PstFile(os.path.join(FIXTURES, "mtnman1965.ost")) as p:
+    with PstFile(fixture_file("mtnman1965.ost")) as p:
         cal = [f for f in p.folders() if f.path == ["Calendar"]][0]
         evs = [p.build_event(h) for _, _, h in p.iter_items(cal)]
         workout = [e for e in evs if e.summary == "workout"][0]
@@ -181,7 +181,7 @@ def test_recurring_and_contacts_content():
 
 
 def test_embedded_message_rfc822():
-    with PstFile(os.path.join(FIXTURES, "aspose-outlook.pst")) as p:
+    with PstFile(fixture_file("aspose-outlook.pst")) as p:
         found = 0
         for f in p.folders():
             if f.kind != "mail":
@@ -200,10 +200,10 @@ def test_embedded_message_rfc822():
 
 
 def test_special_folders_detected():
-    with PstFile(os.path.join(FIXTURES, "mtnman1965.ost")) as p:
+    with PstFile(fixture_file("mtnman1965.ost")) as p:
         sp = {f.special: f.path for f in p.folders() if f.special}
     assert sp["inbox"] == ["Inbox"] and sp["sent"] == ["Sent Items"] and sp["trash"] == ["Deleted Items"]
-    with PstFile(os.path.join(FIXTURES, "dist-list.pst")) as p:
+    with PstFile(fixture_file("dist-list.pst")) as p:
         kinds = {tuple(f.path): f.kind for f in p.folders()}
         sp = {f.special for f in p.folders()}
     assert kinds[("Calendar",)] == "calendar" and kinds[("Contacts",)] == "contacts"
@@ -213,13 +213,13 @@ def test_special_folders_detected():
 
 # --- robustness -------------------------------------------------------------
 def test_corrupt_folders_reported_not_raised():
-    with PstFile(os.path.join(FIXTURES, "aspose-sub-corrupt.pst")) as p:
+    with PstFile(fixture_file("aspose-sub-corrupt.pst")) as p:
         s = p.scan()
     assert s["errors"] and s["totals"]["mail"] > 0
 
 
 def test_corrupt_item_is_item_error():
-    with PstFile(os.path.join(FIXTURES, "aspose-test-part0.pst")) as p:
+    with PstFile(fixture_file("aspose-test-part0.pst")) as p:
         errs = 0
         for f in p.folders():
             for _, key, h in p.iter_items(f):
@@ -241,7 +241,7 @@ def test_broken_files(tmp_path):
         PstFile(str(tmp_path / "missing.pst"))
     # truncated real file: must either refuse to open or fail per item, never crash the process
     trunc = tmp_path / "trunc.pst"
-    with open(os.path.join(FIXTURES, "enron.pst"), "rb") as fh:
+    with open(fixture_file("enron.pst"), "rb") as fh:
         trunc.write_bytes(fh.read(2_000_000))
     code = ("import sys; sys.path.insert(0, %r)\n"
             "from app.engine import PstFile, PstError, ItemError\n"
@@ -264,7 +264,7 @@ def test_broken_files(tmp_path):
 
 def test_cli_dump(tmp_path):
     out = tmp_path / "dump"
-    r = subprocess.run([sys.executable, "-m", "app.engine", "dump", os.path.join(FIXTURES, "mtnman1965.ost"),
+    r = subprocess.run([sys.executable, "-m", "app.engine", "dump", fixture_file("mtnman1965.ost"),
                         str(out), "--limit", "3"], cwd=ROOT, capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     files = [os.path.join(d, f) for d, _, fs in os.walk(out) for f in fs]

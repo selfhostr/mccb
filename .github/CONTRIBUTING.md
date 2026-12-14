@@ -27,9 +27,9 @@ The web UI (`web/`) has its own checks, run in a Node container:
 docker run --rm -v "$PWD":/w -w /w/web node:26-slim sh -c "npm ci && npm run check && npm test && npm run build"
 ```
 
-The browser tests (`tests/ui/`, against the mock API in `tests/ui/mock-api.mjs`) need Playwright's Chromium: `npx playwright install --with-deps chromium`, then `npm run test:ui`. See [web/messages/README.md](web/messages/README.md) for translations.
+The browser tests (`tests/ui/`, against the mock API in `tests/ui/mock-api.mjs`) need Playwright's Chromium: `npx playwright install --with-deps chromium`, then `npm run test:ui`. See [web/messages/README.md](../web/messages/README.md) for translations.
 
-CI (`.github/workflows/tests.yml`) runs the first command on every pull request and every push to `main`. Run it before opening a pull request. See [Development](docs/development.md) and [Specification](docs/specification.md).
+CI (`.github/workflows/tests.yml`) runs the first command on every pull request and every push to `main`. Run it before opening a pull request. See [Development](../docs/development.md) and [Specification](../docs/specification.md).
 
 ## Branches and commits
 

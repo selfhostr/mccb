@@ -16,13 +16,26 @@ from app.engine.mapi import PropBag  # noqa: E402
 
 
 def fixture_paths():
+    if not os.path.isdir(FIXTURES):
+        return []
     return sorted(os.path.join(FIXTURES, f) for f in os.listdir(FIXTURES)
                   if f.lower().endswith((".pst", ".ost")))
 
 
-@pytest.fixture(params=fixture_paths(), ids=os.path.basename)
+@pytest.fixture(params=fixture_paths() or [None], ids=lambda p: os.path.basename(p) if p else "no-fixtures")
 def pst_path(request):
+    if request.param is None:
+        pytest.skip("no PST/OST fixtures: run scripts/fetch-fixtures.sh")
     return request.param
+
+
+def fixture_file(name):
+    """Path of a sample PST/OST in tests/fixtures, or skip the test when it is absent.
+    These files are not tracked: fetch them with scripts/fetch-fixtures.sh."""
+    path = os.path.join(FIXTURES, name)
+    if not os.path.isfile(path):
+        pytest.skip(f"fixture {name} missing: run scripts/fetch-fixtures.sh")
+    return path
 
 
 # --- synthetic MAPI values -------------------------------------------------

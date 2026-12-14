@@ -13,3 +13,8 @@ venv/
 htmlcov/
 *.tmp
 .DS_Store
+
+# Sample PST/OST files, downloaded by scripts/fetch-fixtures.sh
+/tests/fixtures/*.pst
+/tests/fixtures/*.ost
+/tests/fixtures/.*.part

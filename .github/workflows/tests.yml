@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the sample PST/OST fixtures
+        run: scripts/fetch-fixtures.sh
       - name: Run test suite (engine, server, e2e)
         run: docker compose -f docker-compose.test.yml run --rm --build tests
       - name: Tear down

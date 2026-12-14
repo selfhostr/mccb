@@ -8,7 +8,7 @@ from app.engine import PstFile, mapi
 from app.engine.contact import build_contact
 from app.engine.pst import sniffed_kind
 
-from .conftest import FIXTURES, U, FakeMsg, namemap_with
+from .conftest import U, FakeMsg, fixture_file, namemap_with
 
 AD = mapi.PSETID_ADDRESS
 WRAPPED = bytes.fromhex("00000000c091add3519dcf11a4a900aa0047faa4c3")
@@ -134,7 +134,7 @@ def test_sniff_kind_skips_an_unreadable_item(monkeypatch):
 
 def test_fixture_distribution_list_is_migrated():
     """dist-list.pst (java-libpst): one contact and one group of three members, two of them one-off addresses."""
-    with PstFile(os.path.join(FIXTURES, "dist-list.pst")) as pst:
+    with PstFile(fixture_file("dist-list.pst")) as pst:
         [folder] = [f for f in pst.folders() if f.kind == "contacts"]
         built = [pst.build_contact(h) for _i, _k, h in pst.iter_items(folder)]
         classes = sorted(pst.item_class(h) for _i, _k, h in pst.iter_items(folder))

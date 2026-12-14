@@ -94,7 +94,7 @@ docker-compose.yml  Dockerfile  .env.example  README.md
 app/engine/   # ENGINE agent: PST reading → EML / vCard / ICS, checks (pure, no network)
 app/server/   # SERVER agent: API, DB, upload, IMAP, DAV, runner/worker
 web/          # WEB agent   : UI sources; the build goes to app/web/ (generated)
-tests/        # pytest tests; tests/fixtures/ sample PSTs; docker-compose.test.yml (dovecot/greenmail + radicale)
+tests/        # pytest tests; tests/fixtures/ sample PSTs (fetched by scripts/fetch-fixtures.sh); docker-compose.test.yml (dovecot/greenmail + radicale)
 ```
 
 ## ENGINE contract (`app/engine/__init__.py` exports exactly this)

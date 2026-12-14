@@ -5,9 +5,8 @@ import os
 import signal
 import time
 
-from tests.e2e.helpers import FIXTURES, create_user, source_model, verify_on_servers
+from tests.e2e.helpers import create_user, fixture_file, source_model, verify_on_servers
 
-ENRON = FIXTURES / "enron.pst"
 
 
 def _live_in_group(pgid: int) -> list[int]:
@@ -31,10 +30,10 @@ def _setup(st, prefix: str):
     srv = st.create_server(name=f"srv-{prefix}")
     user = create_user(prefix=prefix)
     acc = st.create_account(srv["id"], user, "pw")
-    pst = st.upload(ENRON, bad_chunk=None)
+    pst = st.upload(fixture_file("enron.pst"), bad_chunk=None)
     assert pst["status"] == "valid", pst
     st.api("PUT", f"/api/accounts/{acc['id']}/pst", json={"pst_id": pst["id"]})
-    model = source_model(ENRON, pst["pst_sha"])
+    model = source_model(fixture_file("enron.pst"), pst["pst_sha"])
     return user, acc, pst, model
 
 
@@ -82,7 +81,7 @@ def test_crash_isolation_real_engine(stack_factory):
     # target item: the 6th mail of the largest enron folder
     from app.engine import PstFile
     from app.server.runner import folder_key
-    with PstFile(str(ENRON)) as p:
+    with PstFile(str(fixture_file("enron.pst"))) as p:
         f = max((f for f in p.folders() if f.kind == "mail"), key=lambda f: f.count)
         target = [k for i, k, h in p.iter_items(f) if i == 5][0]
     st = stack_factory(PSTMIG_TEST_CRASH=target)
@@ -117,11 +116,11 @@ def test_crash_isolation_real_engine(stack_factory):
 
 def test_crash_during_validation_marks_pst_invalid(stack_factory):
     st = stack_factory(PSTMIG_TEST_CRASH="validate")
-    p = st.upload(FIXTURES / "aspose-sample-contacts.pst", bad_chunk=None)
+    p = st.upload(fixture_file("aspose-sample-contacts.pst"), bad_chunk=None)
     assert p["status"] == "invalid" and "libpff crash during analysis" in (p["error"] or ""), p
     # the worker survived and analyzes normally once the hook is removed
     assert st.worker.poll() is None
     st.stop_worker()
     st.start_worker(PSTMIG_TEST_CRASH="")
-    p2 = st.upload(FIXTURES / "aspose-outlook.pst", bad_chunk=None)
+    p2 = st.upload(fixture_file("aspose-outlook.pst"), bad_chunk=None)
     assert p2["status"] == "valid", p2

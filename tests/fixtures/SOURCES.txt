@@ -1,4 +1,5 @@
 Public sample PST/OST files used as test fixtures (untrusted data: never execute anything from here).
+They are not tracked: scripts/fetch-fixtures.sh downloads them (pinned commits, SHA-256 checked). Tests skip when they are absent.
 enron.pst, pstextractortest.ost, mtnman1965.ost : https://github.com/epfromer/pst-extractor (src/__tests__/testdata)
 dist-list.pst                                   : https://github.com/rjohnsondev/java-libpst (src/test/resources)
 aspose-outlook.pst (Outlook.pst), aspose-sub-corrupt.pst (Sub.pst, contains unreadable folders),

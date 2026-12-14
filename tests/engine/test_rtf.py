@@ -43,10 +43,10 @@ def test_rtf_fromhtml_deencapsulation():
 def test_lzfu_matches_libpff_on_fixtures():
     import os
     from app.engine import PstFile, mapi
-    from .conftest import FIXTURES
+    from .conftest import fixture_file
     n = 0
     for name in ("mtnman1965.ost", "aspose-sample.ost"):
-        with PstFile(os.path.join(FIXTURES, name)) as p:
+        with PstFile(fixture_file(name)) as p:
             for f in p.folders():
                 for i, k, h in p.iter_items(f):
                     r = h.source().bag.raw(mapi.PR_RTF_COMPRESSED)

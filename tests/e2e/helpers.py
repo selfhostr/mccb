@@ -30,6 +30,17 @@ if str(ROOT) not in sys.path:
 from tests.svcusers import create_user  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
+
+
+def fixture_file(name):
+    """Path of a sample PST/OST in tests/fixtures, or skip when absent (scripts/fetch-fixtures.sh fetches them)."""
+    path = FIXTURES / name
+    if not path.is_file():
+        import pytest
+        pytest.skip(f"fixture {name} missing: run scripts/fetch-fixtures.sh")
+    return path
+
+
 IMAP_HOST = os.environ.get("TEST_IMAP_HOST")
 IMAP_PORT = int(os.environ.get("TEST_IMAP_PORT", "3143"))
 DAV_URL = os.environ.get("TEST_DAV_URL")
@@ -476,4 +487,4 @@ def verify_on_servers(stack, user: str, pst: dict, model: dict, report: dict, ch
 
 
 __all__ = ["Stack", "create_user", "source_model", "ImapView", "dav_names", "dav_get", "attachments_of",
-           "fffd_problems", "parse", "FIXTURES", "TERMINAL", "verify_on_servers"]
+           "fffd_problems", "parse", "FIXTURES", "fixture_file", "TERMINAL", "verify_on_servers"]

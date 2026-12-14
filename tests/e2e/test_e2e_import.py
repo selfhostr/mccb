@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from tests.e2e.helpers import FIXTURES, create_user, fffd_problems, parse, source_model, verify_on_servers
+from tests.e2e.helpers import create_user, fixture_file, fffd_problems, parse, source_model, verify_on_servers
 
 FIXTURE_FILES = ["enron.pst", "aspose-outlook.pst", "aspose-sample-contacts.pst", "aspose-sample.ost",
                  "aspose-test-part0.pst", "dist-list.pst"]  # aspose-test-part0 contains an unreadable item (justified error)
@@ -121,7 +121,7 @@ def _drive_controls(stack, jid: int, total_mail: int) -> None:
 
 @pytest.mark.parametrize("fixture", FIXTURE_FILES)
 def test_import_fixture(stack, server, fixture):
-    path = FIXTURES / fixture
+    path = fixture_file(fixture)
     user = create_user(prefix="e2e")
     acc = stack.create_account(server["id"], user, "pw")
     res = stack.api("POST", f"/api/accounts/{acc['id']}/test").json()
@@ -226,7 +226,7 @@ def test_upload_resume_and_sse(stack, tmp_path):
     th.start()
     import time
     time.sleep(0.5)
-    path = FIXTURES / "aspose-outlook.pst"
+    path = fixture_file("aspose-outlook.pst")
     data = path.read_bytes()
     meta = {"filename": "reprise.pst", "size": len(data), "last_modified": 42}
     up = stack.api("POST", "/api/uploads", json=meta).json()

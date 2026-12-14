@@ -7,11 +7,10 @@ import time
 
 import pytest
 
-from tests.e2e.helpers import (FIXTURES, IMAP_HOST, IMAP_PORT, ImapView, Stack, create_user, source_model,
+from tests.e2e.helpers import (FIXTURES, fixture_file, IMAP_HOST, IMAP_PORT, ImapView, Stack, create_user, source_model,
                                verify_on_servers)
 
 SCHEMA_100 = FIXTURES / "schema-1.0.0.sql"
-FIXTURE = FIXTURES / "enron.pst"
 
 
 def _run_and_check(stack, srv: dict, path, expect_mode: str):
@@ -28,7 +27,7 @@ def test_auto_tuned_job_exactly_once(stack_factory):
     stack = stack_factory(AUTOTUNE_INTERVAL="0.5")
     srv = stack.create_server(name="auto", tuning="auto")
     assert srv["tuning"] == "auto"
-    user, acc, pst, model = _run_and_check(stack, srv, FIXTURE, "auto")
+    user, acc, pst, model = _run_and_check(stack, srv, fixture_file("enron.pst"), "auto")
     jid = stack.api("POST", "/api/runs", json={"account_ids": [acc["id"]]}).json()[0]["id"]
     j = stack.wait_job(jid, timeout=300)
     final = "done_with_errors" if model["errors"] else "done"
@@ -72,7 +71,7 @@ def test_keys_identical_to_1_0_0():
     assert import_id_of("sha", "1-2") == import_id_100("sha", "1-2")
     n = 0
     for fx in ("enron.pst", "aspose-test-part0.pst"):  # the latter has an unreadable item (fallback key)
-        with PstFile(str(FIXTURES / fx)) as p:
+        with PstFile(str(fixture_file(fx))) as p:
             for f in p.folders():
                 for idx, key, _h in p.iter_items(f):
                     assert key == key_100(f, idx), (fx, f.path, idx)
@@ -116,7 +115,7 @@ def test_upgrade_from_1_0_0_mid_migration_resumes_without_duplicates(tmp_path_fa
     try:
         srv_manual = stack.create_server(name="old-manual", workers=3, tuning="manual")
         srv_auto = stack.create_server(name="old-default", workers=4, tuning="manual")  # becomes auto
-        user, acc, pst, model = _run_and_check(stack, srv_manual, FIXTURE, "manual")
+        user, acc, pst, model = _run_and_check(stack, srv_manual, fixture_file("enron.pst"), "manual")
         stack.stop_worker()  # the job is created but not run by the current version
         jid = stack.api("POST", "/api/runs", json={"account_ids": [acc["id"]]}).json()[0]["id"]
     finally:
@@ -128,7 +127,7 @@ def test_upgrade_from_1_0_0_mid_migration_resumes_without_duplicates(tmp_path_fa
     params = ImapParams(IMAP_HOST, IMAP_PORT, "none", False, user, "pw")
     conn = ImapConn(params).connect()
     rows = []
-    with PstFile(str(FIXTURE)) as p:
+    with PstFile(str(fixture_file("enron.pst"))) as p:
         folders = p.folders()
         mail = [f for f in folders if f.kind == "mail"]
         f = max(mail, key=lambda x: int(x.count or 0))
