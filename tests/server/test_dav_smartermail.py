@@ -231,12 +231,12 @@ def account(client, kind="carddav"):
         "name": f"dst-{kind}", "imap_host": "127.0.0.1", "imap_port": 1, "imap_security": "none",
         "verify_tls": False, "caldav_url": "https://dst.test/dav/me/", "carddav_url": "https://dst.test/dav/me/",
         "dav_enabled": True, "workers": 1, "tuning": "manual", "notes": ""}).json()["id"]
-    r = client.post("/api/accounts", json={"server_id": sid, "email": "me@kmy.ch", "password": "pw",
+    r = client.post("/api/accounts", json={"server_id": sid, "email": "me@example.com", "password": "pw",
                                            "options": {"mail": False}})
     assert r.status_code == 201, r.text
     aid = r.json()["id"]
     r = client.put(f"/api/accounts/{aid}/source", json={
-        "kind": kind, "config": {"url": "https://src.test/dav/me/", "login": "me@kmy.ch", "email": "me@kmy.ch"},
+        "kind": kind, "config": {"url": "https://src.test/dav/me/", "login": "me@example.com", "email": "me@example.com"},
         "secrets": {"password": "pw"}})
     assert r.status_code == 200, r.text
     return aid
@@ -263,23 +263,23 @@ def items(aid):
 # ------------------------------------------------------------------ unit
 def test_collections_of_other_accounts_are_found_by_the_server_then_by_their_name():
     H = "https://s.test/dav/me/"
-    rows = [(H + "a/", "Contacts", []), (H + "b/", "[compta@kmy.ch] - Contacts", []),
-            (H + "c/", "[Public] - kmy.ch/Contacts", []), (H + "d/", "Agenda de Paul", []),
-            (H + "e/", "Partagé", []), (H + "f/", "[me@kmy.ch] - Notes", [])]
+    rows = [(H + "a/", "Contacts", []), (H + "b/", "[compta@example.com] - Contacts", []),
+            (H + "c/", "[Public] - example.com/Contacts", []), (H + "d/", "Agenda de Paul", []),
+            (H + "e/", "Partagé", []), (H + "f/", "[me@example.com] - Notes", [])]
     owners = {"principals": {"https://s.test" + ME},
               "collections": {H + "a/": {"owner": "https://s.test" + ME, "shared": False},
                               H + "d/": {"owner": "https://s.test/principals/paul/", "shared": False},
                               H + "e/": {"owner": None, "shared": True}}}
-    got = cdav.foreign_collections(rows, owners, "me@kmy.ch")
-    assert got[H + "b/"] == "shared from compta@kmy.ch: migrated with that mailbox"
-    assert got[H + "c/"].startswith("public folder of kmy.ch")
+    got = cdav.foreign_collections(rows, owners, "me@example.com")
+    assert got[H + "b/"] == "shared from compta@example.com: migrated with that mailbox"
+    assert got[H + "c/"].startswith("public folder of example.com")
     assert "owned by another account (https://s.test/principals/paul/)" in got[H + "d/"]
     assert "shared with this mailbox" in got[H + "e/"]
     assert H + "a/" not in got and H + "f/" not in got  # its own, whatever its name
     # owners the server gives in another form than its principal: not believed (nothing would be migrated)
     odd = {"principals": {"https://s.test" + ME},
            "collections": {u: {"owner": "/users/me", "shared": False} for u, _l, _c in rows}}
-    assert set(cdav.foreign_collections(rows, odd, "me@kmy.ch")) == {H + "b/", H + "c/"}
+    assert set(cdav.foreign_collections(rows, odd, "me@example.com")) == {H + "b/", H + "c/"}
 
 
 def test_second_forms_of_a_vcard_and_an_event():
@@ -502,8 +502,8 @@ def test_smartermail_contacts_end_to_end(client, sm):
         "c2.vcf": vcf("c2", "Version four").replace("VERSION:3.0", "VERSION:4.0"),
         "c3.vcf": vcf("c3", "POISON"), "c4.vcf": vcf("c4", "Boom", "X-BOOM:1\r\n")})
     src.add("sugg", "Contacts suggérés")  # empty
-    src.add("compta", "[compta@kmy.ch] - Contacts", owner="/principals/compta/", items={"s.vcf": vcf("s1", "Shared")})
-    src.add("public", "[Public] - kmy.ch/Contacts", owner=None, items={"p.vcf": vcf("p1", "Public")})
+    src.add("compta", "[compta@example.com] - Contacts", owner="/principals/compta/", items={"s.vcf": vcf("s1", "Shared")})
+    src.add("public", "[Public] - example.com/Contacts", owner=None, items={"p.vcf": vcf("p1", "Public")})
     src.add("sub", "Équipe/Projets", items={"e.vcf": vcf("e1", "Team")})
     dst.add("b64=Q29udGFjdHM", "Contacts")
     dst.add("mccb-contacts-0123abcd", "Contacts", items={"c1.vcf": vcf("c1", "Dup UID")})  # an earlier run's twin
@@ -513,9 +513,9 @@ def test_smartermail_contacts_end_to_end(client, sm):
     assert time.monotonic() - t0 < 30, log
     assert job["status"] == "done_with_errors", log
     # shared and public collections: left to their owner, said once, in the report
-    assert "'[compta@kmy.ch] - Contacts' (contacts) not migrated: shared from compta@kmy.ch: migrated with that " \
+    assert "'[compta@example.com] - Contacts' (contacts) not migrated: shared from compta@example.com: migrated with that " \
            "mailbox" in log
-    assert "not migrated: public folder of kmy.ch" in log
+    assert "not migrated: public folder of example.com" in log
     assert {f["reason"][:6] for f in rep["folders_skipped"]} == {"shared", "public"}
     assert not any(b"Shared" in b or b"Public" in b for c in dst.cols.values() for b in c["items"].values())
     # the empty one: not created, not checked

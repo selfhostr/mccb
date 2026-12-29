@@ -249,7 +249,7 @@ def route(client):
             d.put(book, f"c{i}.vcf", vcf(f"card{i}-{src}", f"Contact {i}"), "carddav")
     finally:
         d.close()
-    dst_srv = server(client, "yety", True, DAV_URL)
+    dst_srv = server(client, "acme", True, DAV_URL)
     src_srv = server(client, "old", False, DAV_URL)  # same GreenMail: told apart from the destination's own server
     aid = imap_account(client, dst_srv, src, dst)
     return aid, src, dst, src_srv, (cal, todo, book)

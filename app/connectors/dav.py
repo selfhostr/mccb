@@ -924,7 +924,7 @@ _PUBLIC_NAME = re.compile(r"^\[(?:public|public folders?|öffentlich|publique?s?
 def foreign_collections(rows: list[tuple[str, str, list[str]]], owners: dict, email: str) -> dict[str, str]:
     """{url: why} of the collections of a source this account does not own. What the server says first (a
     calendarserver.org "shared" mark, a DAV:owner other than the account's principal), then the names SmarterMail
-    gives them ("[compta@kmy.ch] - Calendrier", "[Public] - kmy.ch/Contacts"). The owners are believed only when
+    gives them ("[compta@example.com] - Calendrier", "[Public] - example.com/Contacts"). The owners are believed only when
     the server gives the account's own principal as the owner of at least one collection, and never when they
     would leave none of the collections to the account: a server that says it another way loses nothing."""
     cols = owners.get("collections") or {}
