@@ -343,17 +343,17 @@ test.describe('Microsoft 365 tenants', () => {
 	});
 
 	test('Servers: DAV answers while switched off -> offered, one click enables it', async ({ page }) => {
-		const made = await page.request.post('/api/servers', { data: { name: 'Yety', imap_host: 'dav.yety.test', dav_enabled: false } });
+		const made = await page.request.post('/api/servers', { data: { name: 'Acme', imap_host: 'dav.acme.test', dav_enabled: false } });
 		expect(made.ok()).toBeTruthy();
 		await ready(page, '/servers');
-		const row = page.locator('[data-server="Yety"]');
+		const row = page.locator('[data-server="Acme"]');
 		const found = row.getByTestId('server-dav-found');
 		await expect(found).toBeVisible();
 		await row.getByTestId('server-enable-dav').click();
 		await expect(found).toHaveCount(0);
 		await expect(row.getByTestId('server-dav')).toBeVisible();
 		const servers = await (await page.request.get('/api/servers')).json();
-		expect(servers.find((x: { name: string }) => x.name === 'Yety').dav_enabled).toBe(true);
+		expect(servers.find((x: { name: string }) => x.name === 'Acme').dav_enabled).toBe(true);
 	});
 
 	test('choose a destination by hand: it lasts after a reload, then goes back to automatic', async ({ page }) => {
@@ -397,18 +397,18 @@ test.describe('Microsoft 365 tenants', () => {
 		const camille = pair(page, 'camille.dupont@contoso.example');
 		await camille.getByTestId('tenant-pick').click();
 		const dialog = page.getByTestId('tenant-pick-dialog');
-		await dialog.getByTestId('tenant-pick-q').fill('test@yety.ch');
+		await dialog.getByTestId('tenant-pick-q').fill('test@example.com');
 		await dialog.getByTestId('tenant-pick-new').click();
-		await expect(dialog.getByTestId('tenant-pick-email')).toHaveValue('test@yety.ch');
+		await expect(dialog.getByTestId('tenant-pick-email')).toHaveValue('test@example.com');
 		await dialog.getByTestId('tenant-pick-password').fill('pw-test');
 		await noOverflow(page);
 		await page.getByTestId('tenant-pick-confirm').click();
 		await expect(dialog).toHaveCount(0);
-		await expect(camille).toHaveAttribute('data-account', 'test@yety.ch');
+		await expect(camille).toHaveAttribute('data-account', 'test@example.com');
 		await expect(camille.getByTestId('tenant-manual')).toBeVisible();
 		await expect(page.locator('[data-testid="tenant-row"][data-account="camille.dupont@contoso.example"]')).toHaveAttribute('data-state', 'no_source');
 		const accounts = await (await page.request.get('/api/accounts?server_id=3')).json();
-		expect(accounts.some((a: { email: string }) => a.email === 'test@yety.ch')).toBe(true);
+		expect(accounts.some((a: { email: string }) => a.email === 'test@example.com')).toBe(true);
 		await noOverflow(page);
 	});
 

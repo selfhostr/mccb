@@ -223,7 +223,7 @@ describe('tenant matching: a destination chosen by hand', () => {
 		expect(searchChoices(choices, ' EVE').map((c) => c.account.email)).toEqual(['eve@contoso.example']);
 		expect(searchChoices(choices, '')).toHaveLength(choices.length);
 		expect(choiceFor(choices, 'Bob@Contoso.example ')?.block).toBe('taken');
-		expect(choiceFor(choices, 'test@yety.ch')).toBeUndefined();
+		expect(choiceFor(choices, 'test@example.com')).toBeUndefined();
 	});
 
 	it('a manual pair is a full pair matched by hand', () => {

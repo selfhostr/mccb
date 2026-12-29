@@ -81,8 +81,8 @@ As a source, the `caldav` and `carddav` connectors read every collection of the 
 server. A collection the mailbox does not own is left out, with a line in the log and an entry in the report
 (`folders_skipped`): it is migrated with the mailbox that owns it, not once more with every mailbox it is shared with.
 That is what the server says (a calendarserver.org `shared` mark, a `DAV:owner` other than the account's principal),
-then the names SmarterMail gives them: `[compta@kmy.ch] - Calendrier` (shared by another mailbox) and
-`[Public] - kmy.ch/Contacts` (public folders of the domain). `DAV_INCLUDE_SHARED=1` migrates them as the others.
+then the names SmarterMail gives them: `[compta@example.com] - Calendrier` (shared by another mailbox) and
+`[Public] - example.com/Contacts` (public folders of the domain). `DAV_INCLUDE_SHARED=1` migrates them as the others.
 
 ## Errors of the target
 

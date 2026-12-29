@@ -14,7 +14,7 @@ from .base import ConnectorError
 
 DAYS = ("SU", "MO", "TU", "WE", "TH", "FR", "SA")
 UTC = timezone.utc
-PRODID = "-//yety//mccb//EN"
+PRODID = "-//selfhostr//mccb//EN"
 
 
 @dataclass

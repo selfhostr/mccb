@@ -88,7 +88,7 @@ def build_contact(src, uid: str):
           or s((AD, mapi.LID_FILE_UNDER)) or company or (emails[0] if emails else "") or "Contact")
     fn = fn.strip()
 
-    lines = ["BEGIN:VCARD", "VERSION:3.0", "PRODID:-//yety//mccb//EN",
+    lines = ["BEGIN:VCARD", "VERSION:3.0", "PRODID:-//selfhostr//mccb//EN",
              "UID:" + _esc(uid), "FN:" + _esc(fn),
              "N:" + ";".join(_esc(x) for x in (surname, given, middle, prefix, suffix))]
     nick = s(mapi.PR_NICKNAME)
@@ -225,7 +225,7 @@ def build_distlist(src, uid: str):
     members, missing = distlist_members(bag)
     if missing:
         warnings.append("distlist-member-without-address:%d" % missing)
-    lines = ["BEGIN:VCARD", "VERSION:3.0", "PRODID:-//yety//mccb//EN",
+    lines = ["BEGIN:VCARD", "VERSION:3.0", "PRODID:-//selfhostr//mccb//EN",
              "UID:" + _esc(uid), "FN:" + _esc(name), "N:" + _esc(name) + ";;;;",
              "X-ADDRESSBOOKSERVER-KIND:group"]
     for _n, addr in members:

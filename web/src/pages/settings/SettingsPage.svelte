@@ -10,7 +10,7 @@
 	import TokensSection from './TokensSection.svelte';
 	import TuningSection from './TuningSection.svelte';
 
-	const DOCS_URL = 'https://mccb.open.yety.ch/docs/';
+	const DOCS_URL = 'https://selfhostr.io/mccb/docs/';
 	const RELEASES_URL = 'https://github.com/selfhostr/mccb/releases';
 </script>
 
